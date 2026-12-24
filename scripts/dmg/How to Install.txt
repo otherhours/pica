@@ -1,0 +1,15 @@
+Pica — How to Install (ad-hoc signed build, macOS 26+ Apple Silicon)
+====================================================================
+
+Because this DMG is ad-hoc signed rather than notarized by Apple, macOS
+Gatekeeper will block the first launch until you clear the quarantine flag.
+
+Option 1: Terminal
+  1. Drag Pica.app into /Applications
+  2. Run:
+       xattr -cr /Applications/Pica.app && open /Applications/Pica.app
+
+Option 2: System Settings
+  1. Drag Pica.app into /Applications
+  2. Try to open Pica once, then go to:
+       System Settings -> Privacy & Security -> Open Anyway
