@@ -69,6 +69,13 @@ struct PendingBalanceImport: Identifiable {
   let preview: BalanceSnapshotPreview
 }
 
+struct PendingStatementPDF: Identifiable {
+  let id = UUID()
+  let url: URL
+  let data: Data
+  let preview: StatementPDFPreview
+}
+
 struct PendingCSVImport: Identifiable {
   let id = UUID()
   let url: URL
@@ -110,12 +117,15 @@ final class AppState {
   var pendingImport: PendingCSVImport?
   var pendingAmazonImport: PendingAmazonImport?
   var pendingBalanceImport: PendingBalanceImport?
+  var pendingStatementPDF: PendingStatementPDF?
   var statusMessage: String?
   var toastActionLabel: String?
   var toastAction: (() -> Void)?
   var errorTitle: String = "Something went wrong"
   var errorMessage: String?
   var isDraggingFile: Bool = false
+  var isParsingPDF: Bool = false
+  var parsingPDFFilename: String = ""
   var showSidebar: Bool = true
   var showShortcutsSheet: Bool = false
 
@@ -337,10 +347,10 @@ final class AppState {
 
   func presentCSVImporter() {
     let panel = NSOpenPanel()
-    panel.allowedContentTypes = [.commaSeparatedText, .plainText]
+    panel.allowedContentTypes = [.commaSeparatedText, .plainText, .pdf]
     panel.allowsMultipleSelection = false
     panel.canChooseDirectories = false
-    panel.message = "Choose a bank CSV, Fidelity Balances CSV, or Amazon CSV. It stays strictly on your Mac."
+    panel.message = "Choose a bank CSV, Fidelity Balances CSV, Amazon CSV, or PDF statement. It stays strictly on your Mac."
     if panel.runModal() == .OK, let url = panel.url {
       openCSV(url: url)
     }
@@ -353,6 +363,35 @@ final class AppState {
     }
     do {
       let data = try Data(contentsOf: url)
+      if StatementPDFParser.isPDF(url: url, data: data) {
+        let filename = url.lastPathComponent
+        isParsingPDF = true
+        parsingPDFFilename = filename
+        Task.detached(priority: .userInitiated) {
+          do {
+            let pdfPreview = try StatementPDFParser.parse(
+              data: data,
+              sourceFilename: filename
+            )
+            await MainActor.run {
+              self.isParsingPDF = false
+              self.parsingPDFFilename = ""
+              self.pendingStatementPDF = PendingStatementPDF(
+                url: url,
+                data: data,
+                preview: pdfPreview
+              )
+            }
+          } catch {
+            await MainActor.run {
+              self.isParsingPDF = false
+              self.parsingPDFFilename = ""
+              self.errorMessage = "Could not read \(filename): \(error.localizedDescription)"
+            }
+          }
+        }
+        return
+      }
       if BalanceSnapshotEngine.isFidelityBalancesCSV(data: data) {
         let preview = try BalanceSnapshotEngine.previewFidelityBalances(
           data: data,
@@ -497,6 +536,35 @@ final class AppState {
       showToast("Saved \(account.name) balance snapshot for \(DateHelpers.shortDateLabel(preview.asOfDate)).")
     } catch {
       setError(error, title: "Couldn’t save balance snapshot")
+    }
+  }
+
+  func completeStatementPDFMultiImport(
+    entries: [(account: Account, balanceCents: Int64)],
+    asOfDate: String,
+    sourceFilename: String
+  ) {
+    guard let store, !entries.isEmpty else { return }
+    do {
+      for entry in entries {
+        try store.upsertAccount(entry.account)
+        try store.upsertAccountSnapshot(AccountSnapshot(
+          accountId: entry.account.id,
+          asOfDate: asOfDate,
+          balanceCents: entry.balanceCents,
+          sourceFilename: sourceFilename,
+          sourceKind: .pdfStatement
+        ))
+      }
+      pendingStatementPDF = nil
+      reload()
+      selectedSection = .balances
+      let label = entries.count == 1
+        ? "Saved \(entries[0].account.name) balance for \(DateHelpers.shortDateLabel(asOfDate))."
+        : "Saved \(entries.count) account balances from \(sourceFilename) for \(DateHelpers.shortDateLabel(asOfDate))."
+      showToast(label)
+    } catch {
+      setError(error, title: "Couldn’t save statement balances")
     }
   }
 

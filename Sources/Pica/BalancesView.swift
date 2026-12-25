@@ -831,3 +831,358 @@ struct ManualSnapshotSheet: View {
   }
 }
 
+// MARK: - PDF Statement Snapshot Import Sheet
+
+private struct PDFSnapshotDraftRow: Identifiable {
+  let id = UUID()
+  var isIncluded: Bool
+  var label: String
+  var selectedAccountId: String // "__new__" or Account.id
+  var newAccountName: String
+  var newAccountKind: AccountKind
+  var balanceText: String
+  var isAggregateTotal: Bool
+}
+
+struct StatementPDFImportSheet: View {
+  @Bindable var state: AppState
+  let pending: PendingStatementPDF
+  @Environment(\.dismiss) private var dismiss
+
+  @State private var asOfDate: Date = Date()
+  @State private var draftRows: [PDFSnapshotDraftRow] = []
+  @State private var showExcerpt: Bool = false
+
+  private var includedValidEntries: [(row: PDFSnapshotDraftRow, balanceCents: Int64)] {
+    draftRows.compactMap { row in
+      guard row.isIncluded, let cents = MoneyFormatter.parseCents(row.balanceText) else { return nil }
+      if row.selectedAccountId == "__new__" && row.newAccountName.trimmingCharacters(in: .whitespaces).isEmpty {
+        return nil
+      }
+      return (row, cents)
+    }
+  }
+
+  private var isCombinedStatement: Bool {
+    draftRows.filter { !$0.isAggregateTotal }.count > 1
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      HStack(alignment: .top) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(isCombinedStatement ? "Import Combined Statement PDF" : "Import Statement PDF")
+            .font(.system(size: 19, weight: .semibold, design: .rounded))
+          HStack(spacing: 8) {
+            Text(pending.preview.sourceFilename)
+              .lineLimit(1)
+            EditorialDot()
+            Text("\(pending.preview.pageCount) page\(pending.preview.pageCount == 1 ? "" : "s")")
+            if let inst = pending.preview.detectedInstitution {
+              EditorialDot()
+              Text(inst)
+            }
+          }
+          .font(EditorialType.meta)
+          .foregroundStyle(EditorialPalette.mutedText)
+        }
+        Spacer()
+        EditorialActionPill(title: "Cancel") {
+          state.pendingStatementPDF = nil
+          dismiss()
+        }
+      }
+
+      EditorialRule()
+
+      row("Statement date") {
+        HStack(spacing: 8) {
+          DatePicker("", selection: $asOfDate, displayedComponents: .date)
+            .labelsHidden()
+          if !pending.preview.didDetectDate {
+            Text("Not found — please verify")
+              .font(EditorialType.meta)
+              .foregroundStyle(EditorialPalette.terracottaText)
+          }
+        }
+      }
+
+      VStack(alignment: .leading, spacing: 10) {
+        HStack {
+          Text(isCombinedStatement
+               ? "Split into individual account snapshots"
+               : "Account balance snapshot")
+            .font(EditorialType.control)
+            .foregroundStyle(.primary)
+          Spacer()
+          Button {
+            draftRows.append(PDFSnapshotDraftRow(
+              isIncluded: true,
+              label: "Additional Account",
+              selectedAccountId: "__new__",
+              newAccountName: [pending.preview.detectedInstitution, "Account"].compactMap { $0 }.joined(separator: " "),
+              newAccountKind: .savings,
+              balanceText: "",
+              isAggregateTotal: false
+            ))
+          } label: {
+            Label("Add account", systemImage: "plus")
+              .font(EditorialType.metaStrong)
+              .foregroundStyle(EditorialPalette.emeraldText)
+          }
+          .buttonStyle(.plain)
+        }
+
+        ScrollView {
+          VStack(spacing: 10) {
+            ForEach($draftRows) { $draft in
+              VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                  Toggle("", isOn: $draft.isIncluded)
+                    .toggleStyle(.checkbox)
+                    .labelsHidden()
+
+                  VStack(alignment: .leading, spacing: 1) {
+                    Text(draft.label)
+                      .font(EditorialType.controlRegular)
+                      .foregroundStyle(draft.isIncluded ? .primary : EditorialPalette.mutedText)
+                      .lineLimit(1)
+                    if draft.isAggregateTotal {
+                      Text("Combined total (unchecked to avoid double-counting)")
+                        .font(EditorialType.meta)
+                        .foregroundStyle(EditorialPalette.mutedText)
+                    }
+                  }
+
+                  Spacer()
+
+                  TextField("0.00", text: $draft.balanceText)
+                    .textFieldStyle(.plain)
+                    .font(EditorialType.body.monospacedDigit())
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 112)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5.5)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(EditorialPalette.canvasBase))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(EditorialPalette.hairline, lineWidth: 0.75))
+                }
+
+                if draft.isIncluded {
+                  HStack(spacing: 8) {
+                    EditorialMenuPill(
+                      label: draft.selectedAccountId == "__new__"
+                        ? "New Account…"
+                        : (state.accountMap[draft.selectedAccountId]?.name ?? "Select Account")
+                    ) {
+                      Button("New Account…") { draft.selectedAccountId = "__new__" }
+                      if !state.accounts.isEmpty {
+                        Divider()
+                        ForEach(state.accounts) { acct in
+                          Button("\(acct.name) (\(acct.kind.label))") {
+                            draft.selectedAccountId = acct.id
+                          }
+                        }
+                      }
+                    }
+
+                    if draft.selectedAccountId == "__new__" {
+                      TextField("Account name", text: $draft.newAccountName)
+                        .textFieldStyle(.plain)
+                        .font(EditorialType.meta)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(EditorialPalette.canvasBase))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(EditorialPalette.hairline, lineWidth: 0.75))
+
+                      EditorialMenuPill(label: draft.newAccountKind.label) {
+                        ForEach(AccountKind.allCases) { kind in
+                          Button(kind.label) { draft.newAccountKind = kind }
+                        }
+                      }
+                    }
+                  }
+                  .padding(.leading, 26)
+                }
+              }
+              .padding(12)
+              .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(EditorialPalette.subtleFill))
+              .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(
+                  draft.isIncluded ? AppTheme.incomeColor.opacity(0.24) : EditorialPalette.hairline,
+                  lineWidth: 0.75
+                )
+              )
+            }
+          }
+        }
+        .frame(maxHeight: 260)
+      }
+
+      DisclosureGroup("Inspect extracted summary text", isExpanded: $showExcerpt) {
+        ScrollView {
+          Text(pending.preview.localPreviewExcerpt)
+            .font(EditorialType.mono)
+            .foregroundStyle(EditorialPalette.mutedText)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
+        }
+        .frame(maxHeight: 110)
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(EditorialPalette.subtleFill))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(EditorialPalette.hairline, lineWidth: 0.75))
+      }
+      .font(EditorialType.meta)
+      .foregroundStyle(EditorialPalette.mutedText)
+
+      HStack {
+        Text("Extracted locally with PDFKit · stored separately from transactions")
+          .font(EditorialType.meta)
+          .foregroundStyle(EditorialPalette.mutedText)
+        Spacer()
+        let count = includedValidEntries.count
+        EditorialActionPill(
+          title: count <= 1 ? "Save Snapshot" : "Save \(count) Snapshots",
+          icon: "checkmark",
+          tint: AppTheme.incomeColor,
+          disabled: count == 0
+        ) {
+          let institution = pending.preview.detectedInstitution ?? ""
+          let resolved: [(account: Account, balanceCents: Int64)] = includedValidEntries.compactMap { item in
+            let d = item.row
+            let account: Account
+            if d.selectedAccountId == "__new__" {
+              account = Account(
+                name: d.newAccountName.trimmingCharacters(in: .whitespacesAndNewlines),
+                kind: d.newAccountKind,
+                institution: institution,
+                signConvention: d.newAccountKind == .credit ? .positiveIsOutflow : .positiveIsInflow
+              )
+            } else if let existing = state.accountMap[d.selectedAccountId] {
+              account = existing
+            } else {
+              return nil
+            }
+            return (account, item.balanceCents)
+          }
+          state.completeStatementPDFMultiImport(
+            entries: resolved,
+            asOfDate: DateHelpers.formatISO(asOfDate),
+            sourceFilename: pending.preview.sourceFilename
+          )
+          dismiss()
+        }
+      }
+    }
+    .padding(24)
+    .frame(width: 600)
+    .background(EditorialPalette.canvasBase)
+    .onAppear {
+      hydrateDefaults()
+    }
+  }
+
+  private func hydrateDefaults() {
+    let p = pending.preview
+    if let d = DateHelpers.parseISODate(p.statementDate) {
+      asOfDate = d
+    }
+
+    let sourceCandidates: [ExtractedBalanceCandidate]
+    if p.candidates.isEmpty {
+      sourceCandidates = [
+        ExtractedBalanceCandidate(
+          label: "Ending Balance",
+          amountCents: p.endingBalanceCents ?? 0,
+          suggestedKind: p.detectedAccountKind,
+          isAggregateTotal: false
+        ),
+      ]
+    } else {
+      sourceCandidates = p.candidates
+    }
+
+    var usedAccountIds = Set<String>()
+    draftRows = sourceCandidates.map { cand in
+      let kind = cand.suggestedKind ?? p.detectedAccountKind ?? .checking
+      let matchedAccount = findBestAccount(
+        institution: p.detectedInstitution,
+        kind: kind,
+        label: cand.label,
+        excluding: usedAccountIds
+      )
+      let include = !cand.isAggregateTotal
+      if include, let matchedAccount {
+        usedAccountIds.insert(matchedAccount.id)
+      }
+      let defaultName = [p.detectedInstitution, kind.label]
+        .compactMap { $0 }
+        .joined(separator: " ")
+
+      return PDFSnapshotDraftRow(
+        isIncluded: include,
+        label: cand.label,
+        selectedAccountId: matchedAccount?.id ?? "__new__",
+        newAccountName: defaultName.isEmpty ? cand.label : defaultName,
+        newAccountKind: kind,
+        balanceText: (p.candidates.isEmpty && p.endingBalanceCents == nil) ? "" : formatPlainDecimal(cents: cand.amountCents),
+        isAggregateTotal: cand.isAggregateTotal
+      )
+    }
+  }
+
+  private func findBestAccount(
+    institution: String?,
+    kind: AccountKind,
+    label: String,
+    excluding: Set<String>
+  ) -> Account? {
+    let available = state.accounts.filter { !excluding.contains($0.id) }
+    let inst = institution?.lowercased() ?? ""
+    let lowerLabel = label.lowercased()
+
+    // 1. Institution + explicit checking/savings/credit/investment match in account name or kind
+    if !inst.isEmpty {
+      if let exact = available.first(where: { acct in
+        let name = acct.name.lowercased()
+        let matchesInst = name.contains(inst) || acct.institution.lowercased().contains(inst)
+        let matchesKind = acct.kind == kind
+          || (kind == .savings && name.contains("saving"))
+          || (kind == .checking && name.contains("check"))
+          || (kind == .credit && (name.contains("cc") || name.contains("card") || name.contains("credit")))
+        return matchesInst && matchesKind
+      }) {
+        return exact
+      }
+      if let byLabel = available.first(where: { acct in
+        let name = acct.name.lowercased()
+        return (name.contains(inst) || acct.institution.lowercased().contains(inst))
+          && ((lowerLabel.contains("saving") && name.contains("saving")) || (lowerLabel.contains("check") && name.contains("check")))
+      }) {
+        return byLabel
+      }
+    }
+
+    // 2. Same kind match
+    if let byKind = available.first(where: { $0.kind == kind }) {
+      return byKind
+    }
+    return nil
+  }
+
+  private func formatPlainDecimal(cents: Int64) -> String {
+    let sign = cents < 0 ? "-" : ""
+    let absCents = abs(cents)
+    return String(format: "%@%lld.%02lld", sign, absCents / 100, absCents % 100)
+  }
+
+  private func row<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+    HStack {
+      Text(label)
+        .font(EditorialType.body)
+        .foregroundStyle(EditorialPalette.mutedText)
+        .frame(width: 120, alignment: .leading)
+      content()
+      Spacer()
+    }
+  }
+}

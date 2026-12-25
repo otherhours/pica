@@ -82,6 +82,29 @@ struct ContentView: View {
           DropOverlayView()
         }
 
+        if state.isParsingPDF {
+          HStack(spacing: 12) {
+            ProgressView()
+              .controlSize(.small)
+            VStack(alignment: .leading, spacing: 2) {
+              Text("Reading PDF locally…")
+                .font(EditorialType.control)
+                .foregroundStyle(.primary)
+              Text(state.parsingPDFFilename)
+                .font(EditorialType.meta)
+                .foregroundStyle(EditorialPalette.mutedText)
+                .lineLimit(1)
+            }
+          }
+          .padding(.horizontal, 18)
+          .padding(.vertical, 12)
+          .background(Capsule().fill(EditorialPalette.elevatedSurface))
+          .overlay(Capsule().strokeBorder(EditorialPalette.hairline, lineWidth: 0.75))
+          .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
+          .padding(.bottom, 22)
+          .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+        }
+
         if let toast = state.statusMessage {
           HStack(spacing: 10) {
             Circle()
@@ -136,6 +159,9 @@ struct ContentView: View {
     }
     .sheet(item: $state.pendingBalanceImport) { pending in
       BalanceImportSheet(state: state, pending: pending)
+    }
+    .sheet(item: $state.pendingStatementPDF) { pending in
+      StatementPDFImportSheet(state: state, pending: pending)
     }
     .sheet(isPresented: $state.showShortcutsSheet) {
       KeyboardShortcutsSheet()
@@ -432,8 +458,8 @@ struct ContentView: View {
         .overlay(Capsule().strokeBorder(EditorialPalette.hairline, lineWidth: 0.75))
       }
       .buttonStyle(.plain)
-      .help("Import a bank or Amazon CSV export (⌘I)")
-      .accessibilityLabel("Import CSV")
+      .help("Import a bank CSV, Amazon CSV, or PDF statement (⌘I)")
+      .accessibilityLabel("Import CSV or PDF")
     }
     .padding(.horizontal, 18)
     .padding(.vertical, 10)
@@ -573,7 +599,7 @@ struct DropOverlayView: View {
         .ignoresSafeArea()
       VStack(spacing: 12) {
         EditorialIconTile(symbol: "tray.and.arrow.down.fill", tint: EditorialPalette.emeraldText, size: 60)
-        Text("Drop CSV to import locally")
+        Text("Drop CSV or PDF statement to import locally")
           .font(.title3.weight(.semibold))
         Text("Parsed offline · nothing leaves this Mac")
           .font(EditorialType.meta)
