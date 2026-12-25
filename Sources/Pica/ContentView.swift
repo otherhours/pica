@@ -45,22 +45,30 @@ struct ContentView: View {
           topChromeBar
 
           Group {
-            if state.transactions.isEmpty && state.selectedSection != .settings && state.selectedSection != .amazon {
+            if state.transactions.isEmpty
+              && state.snapshots.isEmpty
+              && state.selectedSection != .settings
+              && state.selectedSection != .amazon
+              && state.selectedSection != .balances {
               EmptyLedgerView(state: state)
             } else {
               switch state.selectedSection {
               case .overview:
                 OverviewView(state: state)
+              case .balances:
+                BalancesView(state: state)
+              case .flows:
+                FlowsView(state: state)
               case .spending:
                 SpendingView(state: state)
               case .recurring:
                 RecurringView(state: state)
-              case .triage:
-                TriageView(state: state)
-              case .ledger:
-                LedgerView(state: state)
               case .amazon:
                 AmazonView(state: state)
+              case .ledger:
+                LedgerView(state: state)
+              case .triage:
+                TriageView(state: state)
               case .settings:
                 RulesAndImportsView(state: state)
               }
@@ -126,6 +134,9 @@ struct ContentView: View {
     .sheet(item: $state.pendingAmazonImport) { pending in
       AmazonImportSheet(state: state, pending: pending)
     }
+    .sheet(item: $state.pendingBalanceImport) { pending in
+      BalanceImportSheet(state: state, pending: pending)
+    }
     .sheet(isPresented: $state.showShortcutsSheet) {
       KeyboardShortcutsSheet()
     }
@@ -170,11 +181,37 @@ struct ContentView: View {
       .accessibilityLabel("Pica")
 
       VStack(spacing: 2) {
-        ForEach(SidebarSection.allCases) { section in
+        ForEach(SidebarSection.primarySections) { section in
           SidebarRow(
             section: section,
             isSelected: state.selectedSection == section,
-            badgeCount: section == .triage ? state.triageBadgeCount : 0,
+            badgeCount: 0,
+            namespace: navNS
+          ) {
+            withAnimation(editorialMotion(.spring(duration: 0.24, bounce: 0.14), reduceMotion: reduceMotion)) {
+              state.selectedSection = section
+            }
+          }
+        }
+
+        EditorialRule(opacity: 0.55)
+          .padding(.horizontal, 8)
+          .padding(.vertical, 10)
+
+        HStack {
+          Text("Inspect")
+            .font(EditorialType.metaStrong)
+            .foregroundStyle(EditorialPalette.mutedText.opacity(0.75))
+          Spacer()
+        }
+        .padding(.horizontal, 11)
+        .padding(.bottom, 2)
+
+        ForEach(SidebarSection.secondarySections) { section in
+          SidebarRow(
+            section: section,
+            isSelected: state.selectedSection == section,
+            badgeCount: 0,
             namespace: navNS
           ) {
             withAnimation(editorialMotion(.spring(duration: 0.24, bounce: 0.14), reduceMotion: reduceMotion)) {
@@ -274,7 +311,39 @@ struct ContentView: View {
         }
       }
 
-      if !state.availableMonths.isEmpty && (state.selectedSection == .overview || state.selectedSection == .spending || state.selectedSection == .ledger) {
+      if !state.availableYears.isEmpty && (state.selectedSection == .overview || state.selectedSection == .balances || state.selectedSection == .flows || state.selectedSection == .spending || state.selectedSection == .ledger) {
+        EditorialMenuPill(
+          label: state.selectedYear.isEmpty ? "All Years" : state.selectedYear,
+          isActive: !state.selectedYear.isEmpty,
+          activeTint: AppTheme.incomeColor
+        ) {
+          Button {
+            state.selectedYear = ""
+            state.selectedMonth = ""
+          } label: {
+            HStack {
+              Text("All Years")
+              if state.selectedYear.isEmpty { Image(systemName: "checkmark") }
+            }
+          }
+          Divider()
+          ForEach(state.availableYears, id: \.self) { yr in
+            Button {
+              state.selectedYear = yr
+              if !state.selectedMonth.hasPrefix("\(yr)-") {
+                state.selectedMonth = ""
+              }
+            } label: {
+              HStack {
+                Text(yr)
+                if state.selectedYear == yr { Image(systemName: "checkmark") }
+              }
+            }
+          }
+        }
+      }
+
+      if !state.availableMonths.isEmpty && (state.selectedSection == .overview || state.selectedSection == .flows || state.selectedSection == .spending || state.selectedSection == .ledger) {
         EditorialMenuPill(
           label: state.selectedMonth.isEmpty
             ? "All Months"
@@ -436,8 +505,8 @@ private struct SidebarRow: View {
   private var activeAccent: Color {
     switch section {
     case .amazon, .triage: return EditorialPalette.terracottaText
-    case .overview, .recurring: return EditorialPalette.emeraldText
-    case .spending, .ledger: return EditorialPalette.slateBright
+    case .overview, .balances, .recurring: return EditorialPalette.emeraldText
+    case .flows, .spending, .ledger: return EditorialPalette.slateBright
     case .settings: return EditorialPalette.mutedText
     }
   }

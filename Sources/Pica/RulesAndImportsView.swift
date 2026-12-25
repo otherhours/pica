@@ -11,6 +11,10 @@ struct RulesAndImportsView: View {
 
   @State private var newAccountName = ""
   @State private var newAccountKind: AccountKind = .checking
+  @State private var editingAccountId: String? = nil
+  @State private var editingAccountName = ""
+  @State private var editingAccountKind: AccountKind = .checking
+  @State private var editingAccountInstitution = ""
   @State private var showWipeConfirm = false
   @State private var pendingDeleteAccount: Account? = nil
   @State private var pendingUndoBatch: ImportBatch? = nil
@@ -355,32 +359,90 @@ struct RulesAndImportsView: View {
       } else {
         VStack(spacing: 0) {
           ForEach(state.accounts) { account in
+            let isEditing = editingAccountId == account.id
             HStack(spacing: 14) {
               EditorialIconTile(
-                symbol: account.kind == .credit ? "creditcard" : "building.columns",
-                tint: account.kind == .credit ? EditorialPalette.terracottaText : EditorialPalette.slateBright,
+                symbol: accountSymbol(for: isEditing ? editingAccountKind : account.kind),
+                tint: accountTint(for: isEditing ? editingAccountKind : account.kind),
                 size: 36
               )
-              VStack(alignment: .leading, spacing: 2) {
-                Text(account.name)
-                  .font(EditorialType.rowTitle)
-                Text("\(account.kind.label)\(account.institution.isEmpty ? "" : " · \(account.institution)")")
-                  .font(EditorialType.meta)
-                  .foregroundStyle(EditorialPalette.mutedText)
+              if isEditing {
+                HStack(spacing: 8) {
+                  pillTextField("Account name", text: $editingAccountName)
+                    .frame(maxWidth: 230)
+                    .onSubmit {
+                      saveAccountEdit(account)
+                    }
+
+                  EditorialMenuPill(label: editingAccountKind.label) {
+                    ForEach(AccountKind.allCases) { kind in
+                      Button {
+                        editingAccountKind = kind
+                      } label: {
+                        HStack {
+                          Text(kind.label)
+                          if editingAccountKind == kind { Image(systemName: "checkmark") }
+                        }
+                      }
+                    }
+                  }
+
+                  pillTextField("Institution (optional)", text: $editingAccountInstitution)
+                    .frame(maxWidth: 180)
+                    .onSubmit {
+                      saveAccountEdit(account)
+                    }
+                }
+                Spacer()
+                EditorialActionPill(title: "Cancel") {
+                  editingAccountId = nil
+                }
+                EditorialActionPill(
+                  title: "Save",
+                  icon: "checkmark",
+                  tint: AppTheme.incomeColor,
+                  disabled: editingAccountName.trimmingCharacters(in: .whitespaces).isEmpty
+                ) {
+                  saveAccountEdit(account)
+                }
+              } else {
+                VStack(alignment: .leading, spacing: 2) {
+                  Text(account.name)
+                    .font(EditorialType.rowTitle)
+                  Text("\(account.kind.label)\(account.institution.isEmpty ? "" : " · \(account.institution)")")
+                    .font(EditorialType.meta)
+                    .foregroundStyle(EditorialPalette.mutedText)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
+                  beginAccountEdit(account)
+                }
+                Spacer()
+                Button {
+                  beginAccountEdit(account)
+                } label: {
+                  Image(systemName: "pencil")
+                    .font(.system(size: 13))
+                    .foregroundStyle(EditorialPalette.mutedText)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Rename or edit “\(account.name)”")
+                .accessibilityLabel("Edit account \(account.name)")
+                Button(role: .destructive) {
+                  pendingDeleteAccount = account
+                } label: {
+                  Image(systemName: "trash")
+                    .font(.system(size: 13))
+                    .foregroundStyle(EditorialPalette.mutedText)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Delete account “\(account.name)”")
+                .accessibilityLabel("Delete account \(account.name)")
               }
-              Spacer()
-              Button(role: .destructive) {
-                pendingDeleteAccount = account
-              } label: {
-                Image(systemName: "trash")
-                  .font(.system(size: 13))
-                  .foregroundStyle(EditorialPalette.mutedText)
-                  .frame(width: 28, height: 28)
-                  .contentShape(Rectangle())
-              }
-              .buttonStyle(.plain)
-              .help("Delete account “\(account.name)”")
-              .accessibilityLabel("Delete account \(account.name)")
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
@@ -476,6 +538,42 @@ struct RulesAndImportsView: View {
           }
         }
       }
+    }
+  }
+
+  private func beginAccountEdit(_ account: Account) {
+    editingAccountId = account.id
+    editingAccountName = account.name
+    editingAccountKind = account.kind
+    editingAccountInstitution = account.institution
+  }
+
+  private func saveAccountEdit(_ account: Account) {
+    let trimmed = editingAccountName.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    var updated = account
+    updated.name = trimmed
+    updated.kind = editingAccountKind
+    updated.institution = editingAccountInstitution.trimmingCharacters(in: .whitespacesAndNewlines)
+    state.updateAccount(updated)
+    editingAccountId = nil
+  }
+
+  private func accountSymbol(for kind: AccountKind) -> String {
+    switch kind {
+    case .checking: return "building.columns"
+    case .savings: return "banknote"
+    case .credit: return "creditcard"
+    case .investment: return "chart.line.uptrend.xyaxis"
+    }
+  }
+
+  private func accountTint(for kind: AccountKind) -> Color {
+    switch kind {
+    case .checking: return EditorialPalette.slateBright
+    case .savings: return EditorialPalette.emeraldText
+    case .credit: return EditorialPalette.terracottaText
+    case .investment: return EditorialPalette.emeraldBright
     }
   }
 

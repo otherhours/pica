@@ -63,6 +63,11 @@ struct ImportSheet: View {
                 ForEach(state.accounts) { account in
                   Button {
                     selectedAccountId = account.id
+                    if account.kind == .credit {
+                      signConvention = .positiveIsOutflow
+                    } else {
+                      signConvention = pending.preview.suggestedProfile.signConvention
+                    }
                   } label: {
                     HStack {
                       Text("\(account.name) (\(account.kind.label))")
@@ -91,6 +96,11 @@ struct ImportSheet: View {
                   ForEach(AccountKind.allCases) { kind in
                     Button {
                       newAccountKind = kind
+                      if kind == .credit {
+                        signConvention = .positiveIsOutflow
+                      } else if pending.preview.suggestedProfile.signConvention == .positiveIsInflow {
+                        signConvention = .positiveIsInflow
+                      }
                     } label: {
                       HStack {
                         Text(kind.label)
@@ -209,6 +219,12 @@ struct ImportSheet: View {
                     }
                   }
                 }
+              }
+              if signConvention == .positiveIsOutflow && effectiveAccountKind != .credit {
+                Text("Detected credit-card-style signs (many smaller positives, fewer larger negatives). Consider setting account type to Credit Card.")
+                  .font(EditorialType.meta)
+                  .foregroundStyle(EditorialPalette.terracottaText)
+                  .padding(.leading, 140)
               }
             }
 
@@ -425,7 +441,11 @@ struct ImportSheet: View {
       amountColumn = suggested.amountColumn ?? headers.last ?? ""
     }
     categoryHintColumn = suggested.categoryHintColumn ?? ""
-    signConvention = suggested.signConvention
+    if effectiveAccountKind == .credit {
+      signConvention = .positiveIsOutflow
+    } else {
+      signConvention = suggested.signConvention
+    }
   }
 
   private func buildPreviewRows() -> [(date: String, desc: String, cents: Int64?)] {

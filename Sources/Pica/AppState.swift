@@ -7,38 +7,66 @@ import UniformTypeIdentifiers
 
 enum SidebarSection: String, CaseIterable, Identifiable {
   case overview
+  case balances
+  case flows
   case spending
   case recurring
-  case triage
-  case ledger
   case amazon
+  case ledger
+  case triage
   case settings
 
   var id: String { rawValue }
 
+  var isSecondary: Bool {
+    switch self {
+    case .ledger, .triage, .settings: return true
+    default: return false
+    }
+  }
+
+  static var primarySections: [SidebarSection] {
+    allCases.filter { !$0.isSecondary }
+  }
+
+  static var secondarySections: [SidebarSection] {
+    allCases.filter { $0.isSecondary }
+  }
+
   var title: String {
     switch self {
     case .overview: return "Overview"
+    case .balances: return "Balances"
+    case .flows: return "Flows"
     case .spending: return "Spending"
     case .recurring: return "Recurring"
-    case .triage: return "Triage"
-    case .ledger: return "Ledger"
     case .amazon: return "Amazon"
+    case .ledger: return "Ledger"
+    case .triage: return "Triage"
     case .settings: return "Rules & Imports"
     }
   }
 
   var systemImage: String {
     switch self {
-    case .overview: return "chart.bar.xaxis"
+    case .overview: return "chart.line.uptrend.xyaxis"
+    case .balances: return "chart.xyaxis.line"
+    case .flows: return "arrow.triangle.branch"
     case .spending: return "chart.pie"
     case .recurring: return "repeat"
-    case .triage: return "tray.full"
-    case .ledger: return "list.bullet.rectangle"
     case .amazon: return "shippingbox"
+    case .ledger: return "list.bullet.rectangle"
+    case .triage: return "tray.full"
     case .settings: return "slider.horizontal.3"
     }
   }
+}
+
+struct PendingBalanceImport: Identifiable {
+  let id = UUID()
+  let url: URL
+  let data: Data
+  let preview: BalanceSnapshotPreview
 }
 
 struct PendingCSVImport: Identifiable {
@@ -61,6 +89,7 @@ final class AppState {
   private let store: SQLiteStore?
 
   var selectedSection: SidebarSection = .overview
+  var selectedYear: String = "" // "" means All Years
   var selectedMonth: String = "" // "" means All Months
   var selectedCategoryFilter: String? = nil
   var searchQuery: String = ""
@@ -75,10 +104,12 @@ final class AppState {
   var profiles: [BankProfile] = []
   var amazonItems: [AmazonItem] = []
   var amazonBatches: [AmazonImportBatch] = []
+  var snapshots: [AccountSnapshot] = []
 
   var dismissedTransferPairIds: Set<String> = []
   var pendingImport: PendingCSVImport?
   var pendingAmazonImport: PendingAmazonImport?
+  var pendingBalanceImport: PendingBalanceImport?
   var statusMessage: String?
   var toastActionLabel: String?
   var toastAction: (() -> Void)?
@@ -117,7 +148,11 @@ final class AppState {
       profiles = try store.fetchBankProfiles()
       amazonItems = try store.fetchAmazonItems()
       amazonBatches = try store.fetchAmazonImportBatches()
+      snapshots = try store.fetchAccountSnapshots()
 
+      if !selectedYear.isEmpty && !availableYears.contains(selectedYear) {
+        selectedYear = ""
+      }
       if !selectedMonth.isEmpty && !availableMonths.contains(selectedMonth) {
         selectedMonth = ""
       }
@@ -128,13 +163,22 @@ final class AppState {
 
   // MARK: - Computed Analytics
 
+  var availableYears: [String] {
+    Array(Set(transactions.map { String($0.postedDate.prefix(4)) })).sorted(by: >)
+  }
+
   var availableMonths: [String] {
-    LedgerEngine.availableMonths(transactions: transactions)
+    let all = LedgerEngine.availableMonths(transactions: transactions)
+    guard !selectedYear.isEmpty else { return all }
+    return all.filter { $0.hasPrefix("\(selectedYear)-") }
   }
 
   var scopedTransactions: [Transaction] {
     transactions.filter { tx in
       if !accountFilter.isEmpty && tx.accountId != accountFilter {
+        return false
+      }
+      if !selectedYear.isEmpty && !tx.postedDate.hasPrefix("\(selectedYear)-") {
         return false
       }
       if !selectedMonth.isEmpty && tx.yearMonth != selectedMonth {
@@ -145,12 +189,68 @@ final class AppState {
   }
 
   var accountFilteredTransactions: [Transaction] {
-    guard !accountFilter.isEmpty else { return transactions }
-    return transactions.filter { $0.accountId == accountFilter }
+    transactions.filter { tx in
+      if !accountFilter.isEmpty && tx.accountId != accountFilter {
+        return false
+      }
+      if !selectedYear.isEmpty && !tx.postedDate.hasPrefix("\(selectedYear)-") {
+        return false
+      }
+      return true
+    }
   }
 
   var monthlyCashFlow: [MonthlyCashFlowPoint] {
     LedgerEngine.monthlyCashFlow(transactions: accountFilteredTransactions)
+  }
+
+  var monthlyTrends: [MonthlyTrendPoint] {
+    LedgerEngine.monthlyTrendSeries(transactions: accountFilteredTransactions, rollingWindow: 3)
+  }
+
+  var balanceTrendSeries: [BalanceTrendPoint] {
+    let scopedAccounts = accountFilter.isEmpty
+      ? accounts
+      : accounts.filter { $0.id == accountFilter }
+    return BalanceSnapshotEngine.buildTrendSeries(snapshots: snapshots, accounts: scopedAccounts)
+  }
+
+  var latestAccountBalances: [AccountLatestBalance] {
+    BalanceSnapshotEngine.latestBalances(snapshots: snapshots, accounts: accounts)
+  }
+
+  var cumulativeAccountFlows: [AccountFlowPoint] {
+    let scopedAccounts = accountFilter.isEmpty
+      ? accounts
+      : accounts.filter { $0.id == accountFilter }
+    let txs = selectedYear.isEmpty
+      ? transactions
+      : transactions.filter { $0.postedDate.hasPrefix("\(selectedYear)-") }
+    return BalanceSnapshotEngine.cumulativeFlowSeries(transactions: txs, accounts: scopedAccounts)
+  }
+
+  var moneyFlowSummary: MoneyFlowSummary {
+    LedgerEngine.moneyFlowSummary(
+      transactions: accountFilteredTransactions,
+      accounts: accounts,
+      categories: categories,
+      yearMonth: selectedMonth.isEmpty ? nil : selectedMonth
+    )
+  }
+
+  var activeMonthVariance: MonthVariance? {
+    let targetMonth = selectedMonth.isEmpty ? availableMonths.first : selectedMonth
+    guard let targetMonth, !targetMonth.isEmpty else { return nil }
+    return LedgerEngine.monthVariance(
+      transactions: accountFilteredTransactions,
+      yearMonth: targetMonth,
+      accounts: accounts,
+      maxDrivers: 5
+    )
+  }
+
+  var highConfidenceTransferCount: Int {
+    transferCandidates.filter { $0.confidence >= 0.85 }.count
   }
 
   var totalIncomeCents: Int64 {
@@ -240,7 +340,7 @@ final class AppState {
     panel.allowedContentTypes = [.commaSeparatedText, .plainText]
     panel.allowsMultipleSelection = false
     panel.canChooseDirectories = false
-    panel.message = "Choose a bank CSV export. It stays strictly on your Mac."
+    panel.message = "Choose a bank CSV, Fidelity Balances CSV, or Amazon CSV. It stays strictly on your Mac."
     if panel.runModal() == .OK, let url = panel.url {
       openCSV(url: url)
     }
@@ -253,6 +353,18 @@ final class AppState {
     }
     do {
       let data = try Data(contentsOf: url)
+      if BalanceSnapshotEngine.isFidelityBalancesCSV(data: data) {
+        let preview = try BalanceSnapshotEngine.previewFidelityBalances(
+          data: data,
+          sourceFilename: url.lastPathComponent
+        )
+        pendingBalanceImport = PendingBalanceImport(
+          url: url,
+          data: data,
+          preview: preview
+        )
+        return
+      }
       if let parsedHeaders = try? CSVParser.parse(data: data).headers,
          AmazonHistoryEngine.isAmazonHistoryCSV(headers: parsedHeaders) {
         let amazonPreview = try AmazonHistoryEngine.previewCSV(
@@ -350,15 +462,91 @@ final class AppState {
         profile: profileToUse,
         store: store
       )
+      let autoLinked = outcome.alreadyImportedFile
+        ? 0
+        : ((try? LedgerEngine.autoLinkHighConfidenceTransfers(store: store)) ?? 0)
       pendingImport = nil
       reload()
       if outcome.alreadyImportedFile {
         showToast("Already imported \(pending.url.lastPathComponent) — skipped duplicate file.")
       } else {
-        showToast("Imported \(outcome.insertedCount) rows (\(outcome.duplicateCount) duplicates, \(outcome.skippedCount) skipped).")
+        let transferNote = autoLinked > 0 ? " · auto-linked \(autoLinked) transfer\(autoLinked == 1 ? "" : "s")" : ""
+        showToast("Imported \(outcome.insertedCount) rows (\(outcome.duplicateCount) duplicates, \(outcome.skippedCount) skipped)\(transferNote).")
       }
     } catch {
       errorMessage = error.localizedDescription
+    }
+  }
+
+  func completeBalanceImport(account: Account, preview: BalanceSnapshotPreview) {
+    guard let store else { return }
+    do {
+      try store.upsertAccount(account)
+      try store.upsertAccountSnapshot(AccountSnapshot(
+        accountId: account.id,
+        asOfDate: preview.asOfDate,
+        balanceCents: preview.totalBalanceCents,
+        cashCents: preview.cashCents,
+        investmentCents: preview.investmentCents,
+        sourceFilename: preview.sourceFilename,
+        sourceKind: .fidelityBalances
+      ))
+      pendingBalanceImport = nil
+      reload()
+      selectedSection = .balances
+      showToast("Saved \(account.name) balance snapshot for \(DateHelpers.shortDateLabel(preview.asOfDate)).")
+    } catch {
+      setError(error, title: "Couldn’t save balance snapshot")
+    }
+  }
+
+  func recordManualSnapshot(
+    accountId: String,
+    asOfDate: String,
+    balanceCents: Int64,
+    cashCents: Int64? = nil,
+    investmentCents: Int64? = nil
+  ) {
+    guard let store else { return }
+    do {
+      try store.upsertAccountSnapshot(AccountSnapshot(
+        accountId: accountId,
+        asOfDate: asOfDate,
+        balanceCents: balanceCents,
+        cashCents: cashCents,
+        investmentCents: investmentCents,
+        sourceKind: .manual
+      ))
+      reload()
+      showToast("Recorded balance snapshot for \(DateHelpers.shortDateLabel(asOfDate)).")
+    } catch {
+      setError(error, title: "Couldn’t save balance snapshot")
+    }
+  }
+
+  func deleteSnapshot(id: String) {
+    guard let store else { return }
+    do {
+      try store.deleteAccountSnapshot(id: id)
+      reload()
+      showToast("Removed balance snapshot.")
+    } catch {
+      setError(error, title: "Couldn’t delete snapshot")
+    }
+  }
+
+  func autoLinkTransfers() {
+    guard let store else { return }
+    do {
+      let linked = try LedgerEngine.autoLinkHighConfidenceTransfers(store: store)
+      reload()
+      if linked == 0 {
+        showToast("No high-confidence transfer pairs found.")
+      } else {
+        showToast("Auto-linked \(linked) internal transfer pair\(linked == 1 ? "" : "s").")
+      }
+    } catch {
+      setError(error, title: "Couldn’t link transfers")
     }
   }
 
@@ -517,6 +705,22 @@ final class AppState {
     }
   }
 
+  func updateAccount(_ account: Account) {
+    guard let store else { return }
+    let trimmedName = account.name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmedName.isEmpty else { return }
+    var updated = account
+    updated.name = trimmedName
+    updated.institution = account.institution.trimmingCharacters(in: .whitespacesAndNewlines)
+    do {
+      try store.upsertAccount(updated)
+      reload()
+      showToast("Updated account “\(updated.name)”.")
+    } catch {
+      setError(error, title: "Couldn’t update account")
+    }
+  }
+
   func deleteAccount(id: String) {
     guard let store else { return }
     do {
@@ -573,6 +777,7 @@ final class AppState {
     do {
       try store.wipeAllData()
       dismissedTransferPairIds.removeAll()
+      selectedYear = ""
       selectedMonth = ""
       selectedCategoryFilter = nil
       accountFilter = ""
