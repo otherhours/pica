@@ -4,143 +4,112 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
   @Bindable var state: AppState
+  @Namespace private var navNS
+  @State private var sidebarWidth: CGFloat = 214
+  @State private var dragStartWidth: CGFloat? = nil
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    NavigationSplitView {
-      VStack(spacing: 0) {
-        List(SidebarSection.allCases, selection: $state.selectedSection) { section in
-          Label {
-            HStack {
-              Text(section.title)
-              Spacer()
-              if section == .triage && state.triageBadgeCount > 0 {
-                Text("\(state.triageBadgeCount)")
-                  .font(.caption2.weight(.semibold))
-                  .monospacedDigit()
-                  .padding(.horizontal, 6)
-                  .padding(.vertical, 2)
-                  .background(Capsule().fill(AppTheme.expenseColor.opacity(0.18)))
-                  .foregroundStyle(AppTheme.expenseColor)
+    HStack(spacing: 0) {
+      if state.showSidebar {
+        editorialSidebar
+          .frame(width: sidebarWidth)
+          .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
+          .accessibilityElement(children: .contain)
+          .accessibilityLabel("Sidebar navigation")
+
+        // Resizable hairline divider (190–280pt)
+        Rectangle()
+          .fill(EditorialPalette.hairline)
+          .frame(width: 1)
+          .padding(.horizontal, 2)
+          .contentShape(Rectangle())
+          .pointerStyle(.columnResize)
+          .gesture(
+            DragGesture(minimumDistance: 1)
+              .onChanged { value in
+                let base = dragStartWidth ?? sidebarWidth
+                if dragStartWidth == nil { dragStartWidth = sidebarWidth }
+                sidebarWidth = min(280, max(190, base + value.translation.width))
+              }
+              .onEnded { _ in
+                dragStartWidth = nil
+              }
+          )
+          .ignoresSafeArea()
+          .padding(.horizontal, -2)
+      }
+
+      ZStack(alignment: .bottom) {
+        VStack(spacing: 0) {
+          topChromeBar
+
+          Group {
+            if state.transactions.isEmpty && state.selectedSection != .settings && state.selectedSection != .amazon {
+              EmptyLedgerView(state: state)
+            } else {
+              switch state.selectedSection {
+              case .overview:
+                OverviewView(state: state)
+              case .spending:
+                SpendingView(state: state)
+              case .recurring:
+                RecurringView(state: state)
+              case .triage:
+                TriageView(state: state)
+              case .ledger:
+                LedgerView(state: state)
+              case .amazon:
+                AmazonView(state: state)
+              case .settings:
+                RulesAndImportsView(state: state)
               }
             }
-          } icon: {
-            Image(systemName: section.systemImage)
           }
-          .tag(section)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .listStyle(.sidebar)
-
-        HStack(spacing: 6) {
-          Image(systemName: "lock.shield.fill")
-            .font(.caption)
-            .foregroundStyle(AppTheme.incomeColor)
-          Text("Offline · Local Only")
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
-          Spacer()
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 8)
-        .glassEffect(.regular.tint(AppTheme.incomeColor.opacity(0.10)), in: .capsule)
-        .padding(.horizontal, 10)
-        .padding(.bottom, 10)
-        .help("No network entitlement. Your data never leaves this Mac.")
-      }
-      .navigationSplitViewColumnWidth(min: 195, ideal: 215, max: 250)
-    } detail: {
-      ZStack(alignment: .bottom) {
-        Group {
-          if state.transactions.isEmpty && state.selectedSection != .settings && state.selectedSection != .amazon {
-            EmptyLedgerView(state: state)
-          } else {
-            switch state.selectedSection {
-            case .overview:
-              OverviewView(state: state)
-            case .spending:
-              SpendingView(state: state)
-            case .recurring:
-              RecurringView(state: state)
-            case .triage:
-              TriageView(state: state)
-            case .ledger:
-              LedgerView(state: state)
-            case .amazon:
-              AmazonView(state: state)
-            case .settings:
-              RulesAndImportsView(state: state)
-            }
-          }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(EditorialPalette.canvasBase)
 
         if state.isDraggingFile {
           DropOverlayView()
         }
 
         if let toast = state.statusMessage {
-          Text(toast)
-            .font(.callout.weight(.medium))
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .glassEffect(.regular, in: .capsule)
-            .padding(.bottom, 20)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+          HStack(spacing: 10) {
+            Circle()
+              .fill(EditorialPalette.emeraldBright)
+              .frame(width: 6.5, height: 6.5)
+              .accessibilityHidden(true)
+            Text(toast)
+              .font(EditorialType.body.weight(.medium))
+            if let actionLabel = state.toastActionLabel, let action = state.toastAction {
+              Button(actionLabel) {
+                action()
+                state.dismissToast()
+              }
+              .buttonStyle(.plain)
+              .font(EditorialType.control)
+              .foregroundStyle(EditorialPalette.terracottaText)
+              .padding(.horizontal, 9)
+              .padding(.vertical, 3)
+              .background(Capsule().fill(AppTheme.expenseColor.opacity(0.16)))
+            }
+          }
+          .padding(.horizontal, 16)
+          .padding(.vertical, 10)
+          .background(Capsule().fill(EditorialPalette.elevatedSurface))
+          .overlay(Capsule().strokeBorder(EditorialPalette.hairline, lineWidth: 0.75))
+          .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
+          .padding(.bottom, 22)
+          .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+          .accessibilityElement(children: .combine)
         }
       }
-      .animation(.spring(duration: 0.28), value: state.statusMessage)
-      .navigationTitle(state.selectedSection.title)
-      .toolbar {
-        if !state.accounts.isEmpty && state.selectedSection != .settings && state.selectedSection != .amazon {
-          ToolbarItem(placement: .automatic) {
-            Picker("Account", selection: $state.accountFilter) {
-              Text("All Accounts").tag("")
-              ForEach(state.accounts) { account in
-                Text(account.name).tag(account.id)
-              }
-            }
-            .frame(maxWidth: 165)
-          }
-        }
-
-        if !state.availableMonths.isEmpty && (state.selectedSection == .overview || state.selectedSection == .spending || state.selectedSection == .ledger) {
-          ToolbarItem(placement: .automatic) {
-            Picker("Month", selection: $state.selectedMonth) {
-              Text("All Months").tag("")
-              ForEach(state.availableMonths, id: \.self) { ym in
-                Text(DateHelpers.monthLabel(ym)).tag(ym)
-              }
-            }
-            .frame(maxWidth: 130)
-          }
-        }
-
-        ToolbarSpacer(.fixed, placement: .automatic)
-
-        ToolbarItemGroup(placement: .automatic) {
-          Button {
-            withAnimation(.easeInOut(duration: 0.16)) {
-              state.privacyMode.toggle()
-            }
-          } label: {
-            Label(
-              state.privacyMode ? "Show Amounts" : "Hide Amounts",
-              systemImage: state.privacyMode ? "eye.slash" : "eye"
-            )
-          }
-          .help("Hide or show dollar amounts (⌘P)")
-
-          Button {
-            state.presentCSVImporter()
-          } label: {
-            Label("Import CSV", systemImage: "square.and.arrow.down")
-          }
-          .buttonStyle(.glassProminent)
-          .tint(AppTheme.incomeColor)
-          .help("Import a bank CSV export (⌘I)")
-        }
-      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .animation(editorialMotion(.spring(duration: 0.28), reduceMotion: reduceMotion), value: state.statusMessage)
     }
+    .animation(editorialMotion(.spring(duration: 0.24, bounce: 0.1), reduceMotion: reduceMotion), value: state.showSidebar)
+    .ignoresSafeArea(.container, edges: .top)
     .onDrop(of: [.fileURL], isTargeted: $state.isDraggingFile) { providers in
       guard let provider = providers.first else { return false }
       _ = provider.loadObject(ofClass: URL.self) { url, _ in
@@ -157,8 +126,11 @@ struct ContentView: View {
     .sheet(item: $state.pendingAmazonImport) { pending in
       AmazonImportSheet(state: state, pending: pending)
     }
+    .sheet(isPresented: $state.showShortcutsSheet) {
+      KeyboardShortcutsSheet()
+    }
     .alert(
-      "Something went wrong",
+      state.errorTitle,
       isPresented: Binding(
         get: { state.errorMessage != nil },
         set: { if !$0 { state.errorMessage = nil } }
@@ -167,6 +139,306 @@ struct ContentView: View {
       Button("OK", role: .cancel) { state.errorMessage = nil }
     } message: {
       Text(state.errorMessage ?? "")
+    }
+  }
+
+  // MARK: - Bespoke Editorial Sidebar
+
+  private var editorialSidebar: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack {
+        Spacer()
+      }
+      .frame(height: 36)
+
+      // SF Pro Rounded lowercase wordmark (echoes the chibi magpie + coin)
+      HStack(alignment: .center, spacing: 5.5) {
+        Text("pica")
+          .font(.system(size: 22, weight: .black, design: .rounded))
+          .tracking(-0.5)
+          .foregroundStyle(.primary)
+        Circle()
+          .fill(EditorialPalette.terracottaBright)
+          .frame(width: 5.5, height: 5.5)
+          .offset(y: 2)
+          .accessibilityHidden(true)
+        Spacer()
+      }
+      .padding(.horizontal, 16)
+      .padding(.bottom, 16)
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel("Pica")
+
+      VStack(spacing: 2) {
+        ForEach(SidebarSection.allCases) { section in
+          SidebarRow(
+            section: section,
+            isSelected: state.selectedSection == section,
+            badgeCount: section == .triage ? state.triageBadgeCount : 0,
+            namespace: navNS
+          ) {
+            withAnimation(editorialMotion(.spring(duration: 0.24, bounce: 0.14), reduceMotion: reduceMotion)) {
+              state.selectedSection = section
+            }
+          }
+        }
+      }
+      .padding(.horizontal, 10)
+
+      Spacer()
+
+      HStack(spacing: 7) {
+        Circle()
+          .fill(EditorialPalette.emeraldBright)
+          .frame(width: 6, height: 6)
+          .accessibilityHidden(true)
+        Text("Offline · Local Only")
+          .font(EditorialType.badge)
+          .foregroundStyle(EditorialPalette.mutedText)
+        Spacer()
+        Image(systemName: "lock.fill")
+          .font(.system(size: 11))
+          .foregroundStyle(EditorialPalette.mutedText)
+          .accessibilityHidden(true)
+      }
+      .padding(.horizontal, 12)
+      .padding(.vertical, 8)
+      .background(Capsule().fill(EditorialPalette.subtleFill))
+      .overlay(Capsule().strokeBorder(EditorialPalette.hairline, lineWidth: 0.75))
+      .padding(.horizontal, 12)
+      .padding(.bottom, 14)
+      .help("No network entitlement. Your data never leaves this Mac.")
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel("Offline, local only. No network access.")
+    }
+    .background(EditorialPalette.sidebarBase.ignoresSafeArea())
+  }
+
+  // MARK: - Minimal Integrated Top Bar
+
+  private var topChromeBar: some View {
+    HStack(spacing: 10) {
+      if !state.showSidebar {
+        Spacer().frame(width: 62)
+      }
+
+      Button {
+        withAnimation(editorialMotion(.spring(duration: 0.24, bounce: 0.1), reduceMotion: reduceMotion)) {
+          state.showSidebar.toggle()
+        }
+      } label: {
+        Image(systemName: "sidebar.left")
+          .font(.system(size: 13, weight: .medium))
+          .foregroundStyle(EditorialPalette.mutedText)
+          .frame(width: 28, height: 28)
+          .background(Circle().fill(EditorialPalette.subtleFill))
+          .overlay(Circle().strokeBorder(EditorialPalette.hairline, lineWidth: 0.75))
+      }
+      .buttonStyle(.plain)
+      .help(state.showSidebar ? "Hide sidebar (⌃⌘S)" : "Show sidebar (⌃⌘S)")
+      .accessibilityLabel(state.showSidebar ? "Hide sidebar" : "Show sidebar")
+
+      Text(state.selectedSection.title)
+        .font(.system(size: 15, weight: .semibold))
+        .foregroundStyle(.primary)
+
+      Spacer()
+
+      if !state.accounts.isEmpty && state.selectedSection != .settings && state.selectedSection != .amazon {
+        EditorialMenuPill(
+          label: state.accountFilter.isEmpty
+            ? "All Accounts"
+            : (state.accountMap[state.accountFilter]?.name ?? "Account"),
+          isActive: !state.accountFilter.isEmpty,
+          activeTint: AppTheme.incomeColor
+        ) {
+          Button {
+            state.accountFilter = ""
+          } label: {
+            HStack {
+              Text("All Accounts")
+              if state.accountFilter.isEmpty { Image(systemName: "checkmark") }
+            }
+          }
+          Divider()
+          ForEach(state.accounts) { account in
+            Button {
+              state.accountFilter = account.id
+            } label: {
+              HStack {
+                Text(account.name)
+                if state.accountFilter == account.id { Image(systemName: "checkmark") }
+              }
+            }
+          }
+        }
+      }
+
+      if !state.availableMonths.isEmpty && (state.selectedSection == .overview || state.selectedSection == .spending || state.selectedSection == .ledger) {
+        EditorialMenuPill(
+          label: state.selectedMonth.isEmpty
+            ? "All Months"
+            : DateHelpers.monthLabel(state.selectedMonth),
+          isActive: !state.selectedMonth.isEmpty,
+          activeTint: AppTheme.incomeColor
+        ) {
+          Button {
+            state.selectedMonth = ""
+          } label: {
+            HStack {
+              Text("All Months")
+              if state.selectedMonth.isEmpty { Image(systemName: "checkmark") }
+            }
+          }
+          Divider()
+          ForEach(state.availableMonths, id: \.self) { ym in
+            Button {
+              state.selectedMonth = ym
+            } label: {
+              HStack {
+                Text(DateHelpers.monthLabel(ym))
+                if state.selectedMonth == ym { Image(systemName: "checkmark") }
+              }
+            }
+          }
+        }
+      }
+
+      Button {
+        state.showShortcutsSheet = true
+      } label: {
+        Image(systemName: "command")
+          .font(.system(size: 12, weight: .medium))
+          .foregroundStyle(EditorialPalette.mutedText)
+          .frame(width: 28, height: 28)
+          .background(Circle().fill(EditorialPalette.subtleFill))
+          .overlay(Circle().strokeBorder(EditorialPalette.hairline, lineWidth: 0.75))
+      }
+      .buttonStyle(.plain)
+      .help("Keyboard shortcuts (⌘/)")
+      .accessibilityLabel("Keyboard shortcuts")
+
+      Button {
+        withAnimation(editorialMotion(.easeInOut(duration: 0.16), reduceMotion: reduceMotion)) {
+          state.privacyMode.toggle()
+        }
+      } label: {
+        Image(systemName: state.privacyMode ? "eye.slash" : "eye")
+          .font(.system(size: 12.5, weight: .medium))
+          .foregroundStyle(state.privacyMode ? EditorialPalette.terracottaText : EditorialPalette.mutedText)
+          .frame(width: 28, height: 28)
+          .background(
+            Circle().fill(
+              state.privacyMode
+                ? AppTheme.expenseColor.opacity(0.14)
+                : EditorialPalette.subtleFill
+            )
+          )
+          .overlay(
+            Circle().strokeBorder(
+              state.privacyMode
+                ? AppTheme.expenseColor.opacity(0.32)
+                : EditorialPalette.hairline,
+              lineWidth: 0.75
+            )
+          )
+      }
+      .buttonStyle(.plain)
+      .help(state.privacyMode ? "Show amounts (⌘P)" : "Hide amounts (⌘P)")
+      .accessibilityLabel(state.privacyMode ? "Show amounts" : "Hide amounts")
+
+      Button {
+        state.presentCSVImporter()
+      } label: {
+        HStack(spacing: 5) {
+          Image(systemName: "plus")
+            .font(.system(size: 11, weight: .bold))
+          Text("Import")
+            .font(EditorialType.control)
+        }
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 6.5)
+        .background(Capsule().fill(EditorialPalette.subtleFill))
+        .overlay(Capsule().strokeBorder(EditorialPalette.hairline, lineWidth: 0.75))
+      }
+      .buttonStyle(.plain)
+      .help("Import a bank or Amazon CSV export (⌘I)")
+      .accessibilityLabel("Import CSV")
+    }
+    .padding(.horizontal, 18)
+    .padding(.vertical, 10)
+    .background(EditorialPalette.canvasBase.opacity(0.88))
+    .overlay(alignment: .bottom) {
+      EditorialRule(opacity: 0.7)
+    }
+  }
+}
+
+private struct SidebarRow: View {
+  let section: SidebarSection
+  let isSelected: Bool
+  let badgeCount: Int
+  let namespace: Namespace.ID
+  let action: () -> Void
+
+  @State private var isHovered = false
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 10) {
+        Image(systemName: section.systemImage)
+          .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+          .foregroundStyle(isSelected ? activeAccent : EditorialPalette.mutedText)
+          .frame(width: 18)
+          .accessibilityHidden(true)
+
+        Text(section.title)
+          .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+          .foregroundStyle(isSelected ? .primary : EditorialPalette.mutedText)
+
+        Spacer()
+
+        if badgeCount > 0 {
+          Text("\(badgeCount)")
+            .font(EditorialType.badge.weight(.semibold))
+            .monospacedDigit()
+            .padding(.horizontal, 7)
+            .padding(.vertical, 1.5)
+            .background(Capsule().fill(AppTheme.expenseColor.opacity(0.18)))
+            .foregroundStyle(EditorialPalette.terracottaText)
+        }
+      }
+      .padding(.horizontal, 11)
+      .padding(.vertical, 8.5)
+      .background {
+        if isSelected {
+          RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(EditorialPalette.subtleFill.opacity(1.8))
+            .overlay(
+              RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(EditorialPalette.hairline, lineWidth: 0.6)
+            )
+            .matchedGeometryEffect(id: "sidebarSelection", in: namespace)
+        } else if isHovered {
+          RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(EditorialPalette.hoverFill)
+        }
+      }
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .onHover { isHovered = $0 }
+    .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    .accessibilityLabel(badgeCount > 0 ? "\(section.title), \(badgeCount) items need review" : section.title)
+  }
+
+  private var activeAccent: Color {
+    switch section {
+    case .amazon, .triage: return EditorialPalette.terracottaText
+    case .overview, .recurring: return EditorialPalette.emeraldText
+    case .spending, .ledger: return EditorialPalette.slateBright
+    case .settings: return EditorialPalette.mutedText
     }
   }
 }
@@ -179,66 +451,45 @@ struct EmptyLedgerView: View {
       AmbientDropBackground()
 
       VStack(spacing: 22) {
-        Image(systemName: "doc.text.magnifyingglass")
-          .font(.system(size: 40, weight: .light))
-          .foregroundStyle(AppTheme.incomeColor)
-          .frame(width: 82, height: 82)
-          .glassEffect(.regular.tint(AppTheme.incomeColor.opacity(0.10)), in: .rect(cornerRadius: 24))
+        EditorialIconTile(symbol: "doc.text.magnifyingglass", tint: EditorialPalette.emeraldText, size: 68)
 
-        VStack(spacing: 7) {
+        VStack(spacing: 8) {
           Text("Your finances stay on this Mac.")
-            .font(.title.weight(.semibold))
+            .font(.system(size: 30, weight: .semibold, design: .rounded))
+            .tracking(-0.6)
           Text("Drop a bank CSV anywhere on this window to map it once and visualize locally.\nZero cloud calls, zero logins, zero third-party dependencies.")
-            .font(.callout)
-            .foregroundStyle(.secondary)
+            .font(.system(size: 14))
+            .foregroundStyle(EditorialPalette.mutedText)
             .multilineTextAlignment(.center)
             .frame(maxWidth: 460)
         }
 
-        GlassEffectContainer(spacing: 12) {
-          HStack(spacing: 12) {
-            Button {
-              state.presentCSVImporter()
-            } label: {
-              Label("Import Bank CSV…", systemImage: "square.and.arrow.down")
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-            }
-            .buttonStyle(.glassProminent)
-            .tint(AppTheme.incomeColor)
-            .controlSize(.large)
-
-            Button {
-              state.loadSampleData()
-            } label: {
-              Label("Try Sample Data", systemImage: "sparkles")
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-            }
-            .buttonStyle(.glass)
-            .controlSize(.large)
+        HStack(spacing: 12) {
+          EditorialActionPill(
+            title: "Import Bank CSV…",
+            icon: "square.and.arrow.down",
+            tint: AppTheme.incomeColor
+          ) {
+            state.presentCSVImporter()
+          }
+          EditorialActionPill(
+            title: "Try Sample Data",
+            icon: "sparkles"
+          ) {
+            state.loadSampleData()
           }
         }
         .padding(.top, 2)
 
-        GlassEffectContainer(spacing: 8) {
-          HStack(spacing: 8) {
-            Label("No network entitlement", systemImage: "wifi.slash")
-              .padding(.horizontal, 10)
-              .padding(.vertical, 5)
-              .glassEffect(.regular, in: .capsule)
-            Label("Exact integer cents", systemImage: "number")
-              .padding(.horizontal, 10)
-              .padding(.vertical, 5)
-              .glassEffect(.regular, in: .capsule)
-            Label("Local SQLite file", systemImage: "internaldrive")
-              .padding(.horizontal, 10)
-              .padding(.vertical, 5)
-              .glassEffect(.regular, in: .capsule)
-          }
+        HStack(spacing: 14) {
+          Label("No network entitlement", systemImage: "wifi.slash")
+          EditorialDot()
+          Label("Exact integer cents", systemImage: "number")
+          EditorialDot()
+          Label("Local SQLite file", systemImage: "internaldrive")
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
+        .font(EditorialType.meta)
+        .foregroundStyle(EditorialPalette.mutedText)
         .padding(.top, 6)
       }
       .padding(44)
@@ -249,21 +500,27 @@ struct EmptyLedgerView: View {
 struct DropOverlayView: View {
   var body: some View {
     ZStack {
-      Color.black.opacity(0.08)
+      Color.black.opacity(0.28)
         .ignoresSafeArea()
       VStack(spacing: 12) {
-        Image(systemName: "tray.and.arrow.down.fill")
-          .font(.system(size: 38))
-          .foregroundStyle(AppTheme.incomeColor)
-        Text("Drop bank CSV to import locally")
+        EditorialIconTile(symbol: "tray.and.arrow.down.fill", tint: EditorialPalette.emeraldText, size: 60)
+        Text("Drop CSV to import locally")
           .font(.title3.weight(.semibold))
         Text("Parsed offline · nothing leaves this Mac")
-          .font(.caption)
-          .foregroundStyle(.secondary)
+          .font(EditorialType.meta)
+          .foregroundStyle(EditorialPalette.mutedText)
       }
       .padding(.horizontal, 44)
       .padding(.vertical, 34)
-      .glassEffect(.regular.tint(AppTheme.incomeColor.opacity(0.10)), in: .rect(cornerRadius: 26))
+      .background(
+        RoundedRectangle(cornerRadius: 24, style: .continuous)
+          .fill(EditorialPalette.elevatedSurface)
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 24, style: .continuous)
+          .strokeBorder(AppTheme.incomeColor.opacity(0.35), lineWidth: 1)
+      )
+      .shadow(color: .black.opacity(0.35), radius: 28, y: 12)
     }
     .allowsHitTesting(false)
   }

@@ -12,251 +12,33 @@ struct RulesAndImportsView: View {
   @State private var newAccountName = ""
   @State private var newAccountKind: AccountKind = .checking
   @State private var showWipeConfirm = false
+  @State private var pendingDeleteAccount: Account? = nil
+  @State private var pendingUndoBatch: ImportBatch? = nil
+  @State private var pendingUndoAmazonBatch: AmazonImportBatch? = nil
 
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 20) {
-        // Local Data & Privacy Card
-        VStack(alignment: .leading, spacing: 12) {
-          HStack {
-            Label("Local-Only Storage", systemImage: "lock.shield.fill")
-              .font(.headline)
-              .foregroundStyle(AppTheme.incomeColor)
-            Spacer()
-            Button("Reveal Data Folder") {
-              state.revealDataFolder()
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            Button("Wipe All Data", role: .destructive) {
-              showWipeConfirm = true
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-          }
-          Text(state.databaseURL?.path ?? "In-memory")
-            .font(.caption.monospaced())
-            .foregroundStyle(.secondary)
-            .textSelection(.enabled)
+    ZStack {
+      EditorialCanvas(
+        primaryGlow: AppTheme.incomeColor,
+        secondaryGlow: AppTheme.neutralAccent,
+        glowX: 0.18
+      )
+
+      ScrollView {
+        VStack(alignment: .leading, spacing: 32) {
+          localStorageSection
+          rulesSection
+          accountsSection
+          importHistorySection
         }
-        .padding(18)
-        .cardSurface()
-
-        // Merchant Rules
-        VStack(alignment: .leading, spacing: 12) {
-          HStack {
-            Text("Merchant Rules")
-              .font(.headline)
-            Spacer()
-            Button("Import JSON") { state.importRulesJSON() }
-              .buttonStyle(.bordered)
-              .controlSize(.small)
-            Button("Export JSON") { state.exportRulesJSON() }
-              .buttonStyle(.bordered)
-              .controlSize(.small)
-            Button("Re-run Rules") { state.rerunAllRules(includeReviewed: false) }
-              .buttonStyle(.bordered)
-              .controlSize(.small)
-          }
-
-          HStack(spacing: 10) {
-            Picker("", selection: $newMatchType) {
-              ForEach(RuleMatchType.allCases) { t in Text(t.label).tag(t) }
-            }
-            .labelsHidden()
-            .frame(width: 110)
-
-            TextField("Pattern (e.g. TRADER JOE)", text: $newPattern)
-              .textFieldStyle(.roundedBorder)
-            TextField("Clean merchant (optional)", text: $newMerchant)
-              .textFieldStyle(.roundedBorder)
-            Picker("", selection: $newCategoryId) {
-              ForEach(state.categories) { cat in Text(cat.name).tag(cat.id) }
-            }
-            .labelsHidden()
-            .frame(width: 160)
-            Button("Add Rule") {
-              let pattern = newPattern.trimmingCharacters(in: .whitespacesAndNewlines)
-              guard !pattern.isEmpty else { return }
-              state.addRule(Rule(
-                priority: 50,
-                matchType: newMatchType,
-                pattern: pattern,
-                setMerchant: newMerchant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : newMerchant,
-                setCategoryId: newCategoryId
-              ))
-              newPattern = ""
-              newMerchant = ""
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(newPattern.trimmingCharacters(in: .whitespaces).isEmpty)
-          }
-
-          Divider()
-
-          if state.rules.isEmpty {
-            Text("No rules yet. Categorize items in Triage or add rules above.")
-              .font(.callout)
-              .foregroundStyle(.secondary)
-          } else {
-            ForEach(state.rules) { rule in
-              HStack {
-                Text(rule.matchType.label)
-                  .font(.caption2.weight(.medium))
-                  .padding(.horizontal, 6)
-                  .padding(.vertical, 2)
-                  .background(Capsule().fill(Color.primary.opacity(0.06)))
-                Text(rule.pattern)
-                  .font(.callout.monospaced())
-                Image(systemName: "arrow.right")
-                  .font(.caption)
-                  .foregroundStyle(.tertiary)
-                Text(rule.setMerchant ?? "—")
-                  .font(.callout)
-                if let catId = rule.setCategoryId, let cat = state.categoryMap[catId] {
-                  HStack(spacing: 4) {
-                    Circle().fill(Color(hex: cat.colorHex)).frame(width: 7, height: 7)
-                    Text(cat.name).font(.caption)
-                  }
-                  .padding(.horizontal, 7)
-                  .padding(.vertical, 2)
-                  .background(Capsule().fill(Color.primary.opacity(0.05)))
-                }
-                Spacer()
-                Button(role: .destructive) {
-                  state.deleteRule(id: rule.id)
-                } label: {
-                  Image(systemName: "trash")
-                }
-                .buttonStyle(.borderless)
-              }
-              .padding(.vertical, 3)
-            }
-          }
-        }
-        .padding(18)
-        .cardSurface()
-
-        // Accounts
-        VStack(alignment: .leading, spacing: 12) {
-          Text("Accounts")
-            .font(.headline)
-
-          HStack(spacing: 10) {
-            TextField("New account name", text: $newAccountName)
-              .textFieldStyle(.roundedBorder)
-              .frame(maxWidth: 260)
-            Picker("", selection: $newAccountKind) {
-              ForEach(AccountKind.allCases) { k in Text(k.label).tag(k) }
-            }
-            .labelsHidden()
-            .frame(width: 130)
-            Button("Add Account") {
-              state.addAccount(
-                name: newAccountName,
-                kind: newAccountKind,
-                institution: "",
-                signConvention: newAccountKind == .credit ? .positiveIsOutflow : .positiveIsInflow
-              )
-              newAccountName = ""
-            }
-            .buttonStyle(.bordered)
-            .disabled(newAccountName.trimmingCharacters(in: .whitespaces).isEmpty)
-            Spacer()
-          }
-
-          Divider()
-
-          if state.accounts.isEmpty {
-            Text("Accounts are created automatically when you import a CSV.")
-              .font(.callout)
-              .foregroundStyle(.secondary)
-          } else {
-            ForEach(state.accounts) { account in
-              HStack {
-                VStack(alignment: .leading, spacing: 1) {
-                  Text(account.name).font(.callout.weight(.medium))
-                  Text("\(account.kind.label)\(account.institution.isEmpty ? "" : " · \(account.institution)")")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button(role: .destructive) {
-                  state.deleteAccount(id: account.id)
-                } label: {
-                  Image(systemName: "trash")
-                }
-                .buttonStyle(.borderless)
-              }
-              .padding(.vertical, 2)
-            }
-          }
-        }
-        .padding(18)
-        .cardSurface()
-
-        // Import History
-        VStack(alignment: .leading, spacing: 12) {
-          Text("Import History")
-            .font(.headline)
-          Divider()
-          if state.batches.isEmpty && state.amazonBatches.isEmpty {
-            Text("No CSV imports yet.")
-              .font(.callout)
-              .foregroundStyle(.secondary)
-          } else {
-            ForEach(state.batches) { batch in
-              HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                  Text(batch.sourceFilename)
-                    .font(.callout.weight(.medium))
-                  Text("\(state.accountMap[batch.accountId]?.name ?? "Account") · \(batch.rowCount) rows · \(batch.duplicateCount) dupes · \(batch.skippedCount) skipped")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Undo Import", role: .destructive) {
-                  state.undoImportBatch(id: batch.id)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-              }
-              .padding(.vertical, 3)
-            }
-            ForEach(state.amazonBatches) { batch in
-              HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                  HStack(spacing: 6) {
-                    Text(batch.sourceFilename)
-                      .font(.callout.weight(.medium))
-                    Text("Amazon")
-                      .font(.caption2.weight(.medium))
-                      .padding(.horizontal, 6)
-                      .padding(.vertical, 1)
-                      .background(Capsule().fill(AppTheme.incomeColor.opacity(0.14)))
-                      .foregroundStyle(AppTheme.incomeColor)
-                  }
-                  Text("\(batch.insertedCount) inserted · \(batch.duplicateCount) dupes · \(batch.collapsedSummaryCount) summaries collapsed · \(batch.zeroAmountCount) $0 rows")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Undo Import", role: .destructive) {
-                  state.undoAmazonImportBatch(id: batch.id)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-              }
-              .padding(.vertical, 3)
-            }
-          }
-        }
-        .padding(18)
-        .cardSurface()
+        .padding(.horizontal, 36)
+        .padding(.top, 28)
+        .padding(.bottom, 56)
+        .frame(maxWidth: 1000, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
       }
-      .padding(24)
+      .scrollEdgeEffectStyle(.soft, for: .top)
     }
-    .scrollEdgeEffectStyle(.soft, for: .top)
     .confirmationDialog(
       "Wipe all local ledger data?",
       isPresented: $showWipeConfirm,
@@ -267,7 +49,443 @@ struct RulesAndImportsView: View {
       }
       Button("Cancel", role: .cancel) {}
     } message: {
-      Text("This permanently deletes all imported transactions, accounts, rules, and bank profiles from this Mac. Your original CSV files are untouched.")
+      Text("This permanently deletes all imported transactions, Amazon history, accounts, rules, and bank profiles from this Mac. Your original CSV files are untouched.")
     }
+    .confirmationDialog(
+      "Delete account “\(pendingDeleteAccount?.name ?? "")”?",
+      isPresented: Binding(get: { pendingDeleteAccount != nil }, set: { if !$0 { pendingDeleteAccount = nil } }),
+      titleVisibility: .visible
+    ) {
+      Button("Delete Account", role: .destructive) {
+        if let account = pendingDeleteAccount {
+          state.deleteAccount(id: account.id)
+        }
+        pendingDeleteAccount = nil
+      }
+      Button("Cancel", role: .cancel) { pendingDeleteAccount = nil }
+    } message: {
+      Text("Deleting this account removes its imported transactions from Pica. Your original CSV files stay untouched.")
+    }
+    .confirmationDialog(
+      "Undo import “\(pendingUndoBatch?.sourceFilename ?? "")”?",
+      isPresented: Binding(get: { pendingUndoBatch != nil }, set: { if !$0 { pendingUndoBatch = nil } }),
+      titleVisibility: .visible
+    ) {
+      Button("Undo Import", role: .destructive) {
+        if let batch = pendingUndoBatch {
+          state.undoImportBatch(id: batch.id)
+        }
+        pendingUndoBatch = nil
+      }
+      Button("Cancel", role: .cancel) { pendingUndoBatch = nil }
+    } message: {
+      Text("This removes the transactions inserted by this CSV import from your local database.")
+    }
+    .confirmationDialog(
+      "Undo Amazon import “\(pendingUndoAmazonBatch?.sourceFilename ?? "")”?",
+      isPresented: Binding(get: { pendingUndoAmazonBatch != nil }, set: { if !$0 { pendingUndoAmazonBatch = nil } }),
+      titleVisibility: .visible
+    ) {
+      Button("Undo Import", role: .destructive) {
+        if let batch = pendingUndoAmazonBatch {
+          state.undoAmazonImportBatch(id: batch.id)
+        }
+        pendingUndoAmazonBatch = nil
+      }
+      Button("Cancel", role: .cancel) { pendingUndoAmazonBatch = nil }
+    } message: {
+      Text("This removes the Amazon items inserted by this CSV import from your local database.")
+    }
+  }
+
+  // MARK: - Local Storage
+
+  private var localStorageSection: some View {
+    HStack(spacing: 14) {
+      EditorialIconTile(symbol: "lock.shield.fill", tint: EditorialPalette.emeraldText, size: 40)
+      VStack(alignment: .leading, spacing: 3) {
+        Text("Local-Only Storage")
+          .font(EditorialType.sectionTitle)
+        Text(state.databaseURL?.path ?? "In-memory")
+          .font(EditorialType.mono)
+          .foregroundStyle(EditorialPalette.mutedText)
+          .textSelection(.enabled)
+          .lineLimit(1)
+          .truncationMode(.middle)
+      }
+      Spacer(minLength: 12)
+      EditorialActionPill(title: "Reveal Folder", icon: "folder") {
+        state.revealDataFolder()
+      }
+      EditorialActionPill(
+        title: "Wipe All Data",
+        icon: "trash",
+        foreground: EditorialPalette.terracottaText
+      ) {
+        showWipeConfirm = true
+      }
+    }
+  }
+
+  // MARK: - Merchant Rules
+
+  private var rulesSection: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      EditorialRule()
+
+      HStack(spacing: 9) {
+        Text("Merchant Rules")
+          .font(EditorialType.sectionTitle)
+        Text("\(state.rules.count)")
+          .font(EditorialType.badge.monospacedDigit())
+          .foregroundStyle(EditorialPalette.mutedText)
+          .padding(.horizontal, 8)
+          .padding(.vertical, 2)
+          .background(Capsule().fill(EditorialPalette.subtleFill))
+        Spacer()
+        EditorialActionPill(title: "Import JSON") { state.importRulesJSON() }
+        EditorialActionPill(title: "Export JSON") { state.exportRulesJSON() }
+        EditorialActionPill(title: "Re-run Rules", icon: "arrow.clockwise") {
+          state.rerunAllRules(includeReviewed: false)
+        }
+      }
+      .padding(.top, 4)
+
+      // Responsive rule builder (wraps cleanly on 960px window)
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 9) {
+          ruleMatchMenu
+          pillTextField("Pattern (e.g. TRADER JOE)", text: $newPattern, monospaced: true)
+            .frame(minWidth: 190)
+          pillTextField("Clean merchant (optional)", text: $newMerchant)
+            .frame(minWidth: 180)
+          ruleCategoryMenu
+          addRuleButton
+        }
+
+        VStack(alignment: .leading, spacing: 9) {
+          HStack(spacing: 9) {
+            ruleMatchMenu
+            pillTextField("Pattern (e.g. TRADER JOE)", text: $newPattern, monospaced: true)
+          }
+          HStack(spacing: 9) {
+            pillTextField("Clean merchant (optional)", text: $newMerchant)
+            ruleCategoryMenu
+            addRuleButton
+          }
+        }
+      }
+
+      if state.rules.isEmpty {
+        Text("No rules yet. Categorize items in Triage or add a rule above.")
+          .font(EditorialType.body)
+          .foregroundStyle(EditorialPalette.mutedText)
+          .padding(.vertical, 8)
+      } else {
+        VStack(spacing: 0) {
+          ForEach(state.rules) { rule in
+            HStack(spacing: 12) {
+              Text(rule.matchType.label)
+                .font(EditorialType.badge)
+                .foregroundStyle(EditorialPalette.mutedText)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(EditorialPalette.subtleFill))
+
+              Text(rule.pattern)
+                .font(.system(size: 13, design: .monospaced))
+                .foregroundStyle(.primary)
+
+              Image(systemName: "arrow.right")
+                .font(.system(size: 11))
+                .foregroundStyle(EditorialPalette.mutedText)
+                .accessibilityHidden(true)
+
+              Text(rule.setMerchant ?? "—")
+                .font(EditorialType.rowTitle)
+                .foregroundStyle(.primary)
+
+              if let catId = rule.setCategoryId, let cat = state.categoryMap[catId] {
+                HStack(spacing: 6) {
+                  Circle().fill(Color(hex: cat.colorHex)).frame(width: 6.5, height: 6.5).accessibilityHidden(true)
+                  Text(cat.name)
+                }
+                .font(EditorialType.badge)
+                .foregroundStyle(EditorialPalette.accessibleText(for: cat.colorHex))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(Color(hex: cat.colorHex).opacity(0.14)))
+              }
+
+              Spacer()
+
+              Button(role: .destructive) {
+                state.deleteRule(id: rule.id)
+              } label: {
+                Image(systemName: "trash")
+                  .font(.system(size: 13))
+                  .foregroundStyle(EditorialPalette.mutedText)
+                  .frame(width: 28, height: 28)
+                  .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .help("Delete rule “\(rule.pattern)” (undo available)")
+              .accessibilityLabel("Delete rule \(rule.pattern)")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .overlay(alignment: .bottom) {
+              EditorialRule(opacity: 0.45)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private var ruleMatchMenu: some View {
+    EditorialMenuPill(label: newMatchType.label) {
+      ForEach(RuleMatchType.allCases) { t in
+        Button {
+          newMatchType = t
+        } label: {
+          HStack {
+            Text(t.label)
+            if newMatchType == t { Image(systemName: "checkmark") }
+          }
+        }
+      }
+    }
+  }
+
+  private var ruleCategoryMenu: some View {
+    EditorialMenuPill(label: state.categoryMap[newCategoryId]?.name ?? "Category") {
+      ForEach(state.categories) { cat in
+        Button {
+          newCategoryId = cat.id
+        } label: {
+          HStack {
+            Text(cat.name)
+            if newCategoryId == cat.id { Image(systemName: "checkmark") }
+          }
+        }
+      }
+    }
+  }
+
+  private var addRuleButton: some View {
+    EditorialActionPill(
+      title: "Add Rule",
+      icon: "plus",
+      tint: AppTheme.incomeColor,
+      disabled: newPattern.trimmingCharacters(in: .whitespaces).isEmpty
+    ) {
+      let pattern = newPattern.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !pattern.isEmpty else { return }
+      state.addRule(Rule(
+        priority: 50,
+        matchType: newMatchType,
+        pattern: pattern,
+        setMerchant: newMerchant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : newMerchant,
+        setCategoryId: newCategoryId
+      ))
+      newPattern = ""
+      newMerchant = ""
+    }
+  }
+
+  // MARK: - Accounts
+
+  private var accountsSection: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      EditorialRule()
+
+      HStack(spacing: 9) {
+        Text("Accounts")
+          .font(EditorialType.sectionTitle)
+        Text("\(state.accounts.count)")
+          .font(EditorialType.badge.monospacedDigit())
+          .foregroundStyle(EditorialPalette.mutedText)
+          .padding(.horizontal, 8)
+          .padding(.vertical, 2)
+          .background(Capsule().fill(EditorialPalette.subtleFill))
+        Spacer()
+      }
+      .padding(.top, 4)
+
+      HStack(spacing: 9) {
+        pillTextField("New account name", text: $newAccountName)
+          .frame(maxWidth: 300)
+
+        EditorialMenuPill(label: newAccountKind.label) {
+          ForEach(AccountKind.allCases) { kind in
+            Button {
+              newAccountKind = kind
+            } label: {
+              HStack {
+                Text(kind.label)
+                if newAccountKind == kind { Image(systemName: "checkmark") }
+              }
+            }
+          }
+        }
+
+        EditorialActionPill(
+          title: "Add Account",
+          icon: "plus",
+          tint: AppTheme.incomeColor,
+          disabled: newAccountName.trimmingCharacters(in: .whitespaces).isEmpty
+        ) {
+          state.addAccount(
+            name: newAccountName,
+            kind: newAccountKind,
+            institution: "",
+            signConvention: newAccountKind == .credit ? .positiveIsOutflow : .positiveIsInflow
+          )
+          newAccountName = ""
+        }
+        Spacer()
+      }
+
+      if state.accounts.isEmpty {
+        Text("Accounts are created automatically when you import a CSV.")
+          .font(EditorialType.body)
+          .foregroundStyle(EditorialPalette.mutedText)
+          .padding(.vertical, 6)
+      } else {
+        VStack(spacing: 0) {
+          ForEach(state.accounts) { account in
+            HStack(spacing: 14) {
+              EditorialIconTile(
+                symbol: account.kind == .credit ? "creditcard" : "building.columns",
+                tint: account.kind == .credit ? EditorialPalette.terracottaText : EditorialPalette.slateBright,
+                size: 36
+              )
+              VStack(alignment: .leading, spacing: 2) {
+                Text(account.name)
+                  .font(EditorialType.rowTitle)
+                Text("\(account.kind.label)\(account.institution.isEmpty ? "" : " · \(account.institution)")")
+                  .font(EditorialType.meta)
+                  .foregroundStyle(EditorialPalette.mutedText)
+              }
+              Spacer()
+              Button(role: .destructive) {
+                pendingDeleteAccount = account
+              } label: {
+                Image(systemName: "trash")
+                  .font(.system(size: 13))
+                  .foregroundStyle(EditorialPalette.mutedText)
+                  .frame(width: 28, height: 28)
+                  .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .help("Delete account “\(account.name)”")
+              .accessibilityLabel("Delete account \(account.name)")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .overlay(alignment: .bottom) {
+              EditorialRule(opacity: 0.45)
+                .padding(.leading, 62)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // MARK: - Import History
+
+  private var importHistorySection: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      EditorialRule()
+
+      HStack(spacing: 9) {
+        Text("Import History")
+          .font(EditorialType.sectionTitle)
+        Text("\(state.batches.count + state.amazonBatches.count)")
+          .font(EditorialType.badge.monospacedDigit())
+          .foregroundStyle(EditorialPalette.mutedText)
+          .padding(.horizontal, 8)
+          .padding(.vertical, 2)
+          .background(Capsule().fill(EditorialPalette.subtleFill))
+        Spacer()
+      }
+      .padding(.top, 4)
+
+      if state.batches.isEmpty && state.amazonBatches.isEmpty {
+        Text("No CSV imports yet.")
+          .font(EditorialType.body)
+          .foregroundStyle(EditorialPalette.mutedText)
+      } else {
+        VStack(spacing: 0) {
+          ForEach(state.batches) { batch in
+            HStack(spacing: 14) {
+              EditorialIconTile(symbol: "doc.text", tint: EditorialPalette.slateBright, size: 36)
+              VStack(alignment: .leading, spacing: 2) {
+                Text(batch.sourceFilename)
+                  .font(EditorialType.rowTitle)
+                Text("\(state.accountMap[batch.accountId]?.name ?? "Account") · \(batch.rowCount.formatted()) rows · \(batch.duplicateCount.formatted()) duplicates · \(batch.skippedCount.formatted()) skipped")
+                  .font(EditorialType.meta)
+                  .foregroundStyle(EditorialPalette.mutedText)
+              }
+              Spacer()
+              EditorialActionPill(title: "Undo", foreground: EditorialPalette.terracottaText) {
+                pendingUndoBatch = batch
+              }
+              .accessibilityLabel("Undo import \(batch.sourceFilename)")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
+            .overlay(alignment: .bottom) {
+              EditorialRule(opacity: 0.45)
+                .padding(.leading, 62)
+            }
+          }
+
+          ForEach(state.amazonBatches) { batch in
+            HStack(spacing: 14) {
+              EditorialIconTile(symbol: "shippingbox", tint: EditorialPalette.terracottaText, size: 36)
+              VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                  Text(batch.sourceFilename)
+                    .font(EditorialType.rowTitle)
+                  Text("Amazon")
+                    .font(EditorialType.badge)
+                    .foregroundStyle(EditorialPalette.terracottaText)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(AppTheme.expenseColor.opacity(0.14)))
+                }
+                Text("\(batch.insertedCount.formatted()) inserted · \(batch.duplicateCount.formatted()) duplicates · \(batch.collapsedSummaryCount.formatted()) summaries collapsed · \(batch.zeroAmountCount.formatted()) $0 rows")
+                  .font(EditorialType.meta)
+                  .foregroundStyle(EditorialPalette.mutedText)
+              }
+              Spacer()
+              EditorialActionPill(title: "Undo", foreground: EditorialPalette.terracottaText) {
+                pendingUndoAmazonBatch = batch
+              }
+              .accessibilityLabel("Undo Amazon import \(batch.sourceFilename)")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
+            .overlay(alignment: .bottom) {
+              EditorialRule(opacity: 0.45)
+                .padding(.leading, 62)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private func pillTextField(_ placeholder: String, text: Binding<String>, monospaced: Bool = false) -> some View {
+    TextField(placeholder, text: text)
+      .textFieldStyle(.plain)
+      .font(monospaced ? .system(size: 12.5, design: .monospaced) : EditorialType.body)
+      .padding(.horizontal, 13)
+      .padding(.vertical, 7.5)
+      .background(Capsule().fill(EditorialPalette.subtleFill))
+      .overlay(Capsule().strokeBorder(EditorialPalette.hairline, lineWidth: 0.75))
   }
 }
