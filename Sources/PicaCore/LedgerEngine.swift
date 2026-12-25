@@ -304,6 +304,7 @@ public enum LedgerEngine {
 
     var merchantLocked = false
     var kindLocked = false
+    var spendClassLocked = false
 
     for rule in sorted {
       if let acct = rule.accountFilter, !acct.isEmpty, acct != tx.accountId {
@@ -325,7 +326,11 @@ public enum LedgerEngine {
         tx.kind = k
         kindLocked = true
       }
-      if merchantLocked && kindLocked {
+      if !spendClassLocked, let sc = rule.setSpendClass {
+        tx.spendClassOverride = sc
+        spendClassLocked = true
+      }
+      if merchantLocked && kindLocked && spendClassLocked {
         break
       }
     }
@@ -365,6 +370,7 @@ public enum LedgerEngine {
       if tx.isReviewed && !includeReviewed { continue }
       var candidate = tx
       candidate.cleanMerchant = cleanMerchantName(tx.rawDescription)
+      candidate.spendClassOverride = nil
       candidate = applyRules(to: candidate, rules: rules)
       if candidate != tx {
         updated.append(candidate)
@@ -544,7 +550,9 @@ public enum LedgerEngine {
     maxMerchants: Int = 11
   ) -> [MerchantSpend] {
     let filtered = transactions.filter { tx in
-      guard tx.kind == .expense && tx.amountCents < 0 else { return false }
+      let isExpense = tx.kind == .expense && tx.amountCents < 0
+      let isRefund = tx.kind == .refund && tx.amountCents != 0
+      guard isExpense || isRefund else { return false }
       if let yearMonth, !yearMonth.isEmpty {
         return tx.yearMonth == yearMonth
       }
@@ -552,19 +560,22 @@ public enum LedgerEngine {
     }
 
     var totals: [String: (display: String, cents: Int64, count: Int)] = [:]
-    var grandTotal: Int64 = 0
 
     for tx in filtered {
       let key = tx.cleanMerchant.lowercased()
       var entry = totals[key, default: (tx.cleanMerchant, 0, 0)]
-      let mag = abs(tx.amountCents)
-      entry.cents += mag
-      entry.count += 1
+      if tx.kind == .expense {
+        entry.cents += abs(tx.amountCents)
+        entry.count += 1
+      } else if tx.kind == .refund {
+        entry.cents -= abs(tx.amountCents)
+      }
       totals[key] = entry
-      grandTotal += mag
     }
 
-    let sorted = totals.values.sorted { $0.cents > $1.cents }
+    let positive = totals.values.filter { $0.cents > 0 }
+    let grandTotal = positive.reduce(Int64(0)) { $0 + $1.cents }
+    let sorted = positive.sorted { $0.cents > $1.cents }
     if sorted.count <= maxMerchants {
       return sorted.enumerated().map { idx, value in
         MerchantSpend(

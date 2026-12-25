@@ -91,6 +91,28 @@ struct RecurringView: View {
                           .padding(.horizontal, 8)
                           .padding(.vertical, 2)
                           .background(Capsule().fill(EditorialPalette.subtleFill))
+
+                        let effectiveClass = DiscretionaryAnalytics.effectiveSpendClass(
+                          forSeries: series.merchant,
+                          transactions: state.transactions
+                        )
+                        Button {
+                          let next: SpendClass = effectiveClass == .fixed ? .discretionary : .fixed
+                          state.setMerchantSpendClass(merchant: series.merchant, spendClass: next)
+                        } label: {
+                          Text(effectiveClass.label)
+                            .font(EditorialType.badge)
+                            .foregroundStyle(effectiveClass == .fixed ? EditorialPalette.slateBright : EditorialPalette.terracottaText)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(
+                              Capsule().fill(
+                                (effectiveClass == .fixed ? AppTheme.neutralAccent : AppTheme.expenseColor).opacity(0.15)
+                              )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help("Click to count \(series.merchant) as \(effectiveClass == .fixed ? "Discretionary" : "Fixed") in Spending")
                       }
 
                       HStack(spacing: 6) {

@@ -756,4 +756,209 @@ final class PicaCoreTests: XCTestCase {
     try store.wipeAllData()
     XCTAssertTrue(try store.fetchTransactions().isEmpty)
   }
+
+  func testDiscretionarySummarySeparatesCreditCardsFixedAndSpikes() throws {
+    let store = try SQLiteStore(url: nil)
+    try SampleData.loadInto(store: store)
+    let txs = try store.fetchTransactions()
+    let accounts = try store.fetchAccounts()
+
+    // Credit Cards lens matches card spend only (never checking rent)
+    let cardSummary = DiscretionaryAnalytics.buildSummary(
+      transactions: txs,
+      allHistoryForRecurring: txs,
+      accounts: accounts,
+      lens: .creditCards,
+      referenceDateISO: "2026-12-25"
+    )
+    XCTAssertEqual(cardSummary.points.count, 6)
+    XCTAssertGreaterThan(cardSummary.typicalMonthlyCents, 0)
+
+    let oct = try XCTUnwrap(cardSummary.points.first { $0.yearMonth == "2026-10" })
+    XCTAssertTrue(oct.isSpike, "October travel/gear surge should be flagged as a spike")
+    XCTAssertGreaterThan(oct.deltaFromTypicalCents ?? 0, 50_000)
+
+    let nov = try XCTUnwrap(cardSummary.points.first { $0.yearMonth == "2026-11" })
+    XCTAssertEqual(nov.refundCents, 14_500, "November REI return should be netted as a refund")
+
+    // Card merchant breakdown excludes checking rent (Oakwood Apartments)
+    let cardMerchants = DiscretionaryAnalytics.merchantBreakdown(
+      transactions: txs,
+      allHistoryForRecurring: txs,
+      accounts: accounts,
+      lens: .creditCards,
+      yearMonth: "2026-10"
+    )
+    XCTAssertFalse(cardMerchants.contains { $0.merchant == "Oakwood Apartments" })
+    XCTAssertTrue(cardMerchants.contains { $0.merchant == "Delta Air Lines" })
+
+    // Discretionary lens across all accounts strips out recurring fixed bills (rent, internet, Spotify)
+    let discMerchants = DiscretionaryAnalytics.merchantBreakdown(
+      transactions: txs,
+      allHistoryForRecurring: txs,
+      accounts: accounts,
+      lens: .discretionary,
+      yearMonth: "2026-10"
+    )
+    XCTAssertFalse(discMerchants.contains { $0.merchant == "Oakwood Apartments" })
+    XCTAssertFalse(discMerchants.contains { $0.merchant == "FiberNet Internet" })
+    XCTAssertFalse(discMerchants.contains { $0.merchant == "Spotify" })
+    XCTAssertTrue(discMerchants.contains { $0.merchant == "Delta Air Lines" })
+
+    // All Spend keeps both fixed floor and discretionary top populated
+    let allSummary = DiscretionaryAnalytics.buildSummary(
+      transactions: txs,
+      allHistoryForRecurring: txs,
+      accounts: accounts,
+      lens: .allSpend,
+      referenceDateISO: "2026-12-25"
+    )
+    let allOct = try XCTUnwrap(allSummary.points.first { $0.yearMonth == "2026-10" })
+    XCTAssertGreaterThan(allOct.fixedCents, 180_000)
+    XCTAssertGreaterThan(allOct.discretionaryCents, 100_000)
+  }
+
+  func testMonthPaceCumulativeCurveAndInProgressCutoff() throws {
+    let store = try SQLiteStore(url: nil)
+    try SampleData.loadInto(store: store)
+    let txs = try store.fetchTransactions()
+    let accounts = try store.fetchAccounts()
+
+    // In-progress December at Day 25 stops actual curve at Day 25 while typical extends to Day 31
+    let decPace = try XCTUnwrap(DiscretionaryAnalytics.buildMonthPace(
+      transactions: txs,
+      allHistoryForRecurring: txs,
+      accounts: accounts,
+      lens: .creditCards,
+      targetMonth: "2026-12",
+      referenceDateISO: "2026-12-25"
+    ))
+    XCTAssertTrue(decPace.isInProgress)
+    XCTAssertEqual(decPace.asOfDay, 25)
+    XCTAssertEqual(decPace.daysInMonth, 31)
+    XCTAssertEqual(decPace.baselineMonthCount, 5)
+    XCTAssertNotNil(decPace.points[24].actualCents)
+    XCTAssertNil(decPace.points[25].actualCents)
+    XCTAssertNotNil(decPace.points[30].typicalCents)
+    XCTAssertGreaterThan(decPace.paceDeltaCents ?? 0, 0)
+
+    // Completed October spike runs through Day 31
+    let octPace = try XCTUnwrap(DiscretionaryAnalytics.buildMonthPace(
+      transactions: txs,
+      allHistoryForRecurring: txs,
+      accounts: accounts,
+      lens: .creditCards,
+      targetMonth: "2026-10",
+      referenceDateISO: "2026-12-25"
+    ))
+    XCTAssertFalse(octPace.isInProgress)
+    XCTAssertEqual(octPace.asOfDay, 31)
+    XCTAssertNotNil(octPace.points[30].actualCents)
+    XCTAssertGreaterThan(octPace.paceDeltaCents ?? 0, 50_000)
+  }
+
+  func testMonthDriversSurfaceOneOffsAndOverTypicalMerchants() throws {
+    let store = try SQLiteStore(url: nil)
+    try SampleData.loadInto(store: store)
+    let txs = try store.fetchTransactions()
+    let accounts = try store.fetchAccounts()
+
+    let drivers = try XCTUnwrap(DiscretionaryAnalytics.monthDrivers(
+      transactions: txs,
+      allHistoryForRecurring: txs,
+      accounts: accounts,
+      lens: .creditCards,
+      targetMonth: "2026-10",
+      referenceDateISO: "2026-12-25"
+    ))
+
+    let topAnomaly = try XCTUnwrap(drivers.merchantAnomalies.first)
+    XCTAssertEqual(topAnomaly.merchant, "Delta Air Lines")
+    XCTAssertEqual(topAnomaly.monthCents, 46_800)
+    XCTAssertTrue(topAnomaly.isOneOff)
+
+    let topCharge = try XCTUnwrap(drivers.largestCharges.first)
+    XCTAssertEqual(topCharge.transaction.cleanMerchant, "Delta Air Lines")
+    XCTAssertEqual(topCharge.transaction.amountCents, -46_800)
+  }
+
+  func testSpendClassOverrideRulePersistenceMultiCardScopeAndRefundNetting() throws {
+    let store = try SQLiteStore(url: nil)
+    let checking = Account(name: "Checking", kind: .checking)
+    let cardA = Account(name: "Sapphire", kind: .credit, signConvention: .positiveIsOutflow)
+    let cardB = Account(name: "Amex Gold", kind: .credit, signConvention: .positiveIsOutflow)
+    try store.upsertAccount(checking)
+    try store.upsertAccount(cardA)
+    try store.upsertAccount(cardB)
+
+    // Multi-card AccountScope matches both credit cards and excludes checking
+    let map = Dictionary(uniqueKeysWithValues: [checking, cardA, cardB].map { ($0.id, $0) })
+    XCTAssertTrue(AccountScope.creditCards.matches(accountId: cardA.id, accountMap: map))
+    XCTAssertTrue(AccountScope.creditCards.matches(accountId: cardB.id, accountMap: map))
+    XCTAssertFalse(AccountScope.creditCards.matches(accountId: checking.id, accountMap: map))
+    XCTAssertTrue(AccountScope.bankAccounts.matches(accountId: checking.id, accountMap: map))
+
+    // Rule sets spendClassOverride on import and persists across SQLite round-trip
+    let rule = Rule(
+      priority: 10,
+      matchType: .contains,
+      pattern: "CON EDISON",
+      setMerchant: "Con Edison",
+      setKind: .expense,
+      setSpendClass: .fixed
+    )
+    try store.upsertRule(rule)
+    XCTAssertEqual(try store.fetchRules().first?.setSpendClass, .fixed)
+
+    let profile = BankProfile(
+      name: "Simple",
+      headerFingerprint: CSVParser.fingerprint(headers: ["Date", "Description", "Amount"]),
+      dateColumn: "Date",
+      dateFormat: "yyyy-MM-dd",
+      descriptionColumn: "Description",
+      amountColumn: "Amount",
+      signConvention: .positiveIsInflow
+    )
+    let csv = """
+    Date,Description,Amount
+    2026-10-05,CON EDISON UTILITY,-140.00
+    2026-10-08,JACKET SHOP,-200.00
+    2026-10-12,JACKET SHOP RETURN,75.00
+    """
+    _ = try LedgerEngine.importCSV(
+      data: Data(csv.utf8),
+      sourceFilename: "oct.csv",
+      account: checking,
+      profile: profile,
+      store: store
+    )
+
+    var txs = try store.fetchTransactions()
+    let utility = try XCTUnwrap(txs.first { $0.cleanMerchant == "Con Edison" })
+    XCTAssertEqual(utility.spendClassOverride, .fixed)
+
+    // Mark the return as a refund and verify merchantBreakdown nets $200 - $75 = $125
+    var returnTx = try XCTUnwrap(txs.first { $0.rawDescription == "JACKET SHOP RETURN" })
+    returnTx.cleanMerchant = "Jacket Shop"
+    returnTx.kind = .refund
+    try store.updateTransaction(returnTx)
+
+    txs = try store.fetchTransactions()
+    let breakdown = LedgerEngine.merchantBreakdown(transactions: txs, yearMonth: "2026-10")
+    let jacket = try XCTUnwrap(breakdown.first { $0.merchant == "Jacket Shop" })
+    XCTAssertEqual(jacket.amountCents, 12_500)
+    XCTAssertEqual(jacket.transactionCount, 1)
+
+    // Verify Con Edison is treated as fixed even with only 1 occurrence because of the override
+    let discSummary = DiscretionaryAnalytics.buildSummary(
+      transactions: txs,
+      accounts: [checking, cardA, cardB],
+      lens: .discretionary,
+      referenceDateISO: "2026-11-10"
+    )
+    let oct = try XCTUnwrap(discSummary.points.first { $0.yearMonth == "2026-10" })
+    XCTAssertEqual(oct.fixedCents, 14_000)
+    XCTAssertEqual(oct.discretionaryCents, 12_500)
+    XCTAssertEqual(oct.focusCents, 12_500)
+  }
 }

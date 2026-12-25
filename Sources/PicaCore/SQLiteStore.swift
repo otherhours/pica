@@ -119,7 +119,8 @@ public final class SQLiteStore {
       transfer_pair_id TEXT,
       dedupe_key TEXT NOT NULL UNIQUE,
       notes TEXT,
-      is_reviewed INTEGER NOT NULL DEFAULT 0
+      is_reviewed INTEGER NOT NULL DEFAULT 0,
+      spend_class_override TEXT
     );
 
     CREATE INDEX IF NOT EXISTS idx_tx_posted_date ON transactions(posted_date DESC);
@@ -134,7 +135,8 @@ public final class SQLiteStore {
       account_filter TEXT,
       amount_sign_filter TEXT,
       set_merchant TEXT,
-      set_kind TEXT
+      set_kind TEXT,
+      set_spend_class TEXT
     );
 
     CREATE TABLE IF NOT EXISTS amazon_import_batches (
@@ -186,7 +188,24 @@ public final class SQLiteStore {
     CREATE INDEX IF NOT EXISTS idx_snapshots_date ON account_snapshots(as_of_date ASC);
     CREATE INDEX IF NOT EXISTS idx_snapshots_account ON account_snapshots(account_id);
     """)
-    try run("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', '4');")
+    try addColumnIfMissing(table: "transactions", column: "spend_class_override", definition: "TEXT")
+    try addColumnIfMissing(table: "rules", column: "set_spend_class", definition: "TEXT")
+    try run("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', '5');")
+  }
+
+  private func addColumnIfMissing(table: String, column: String, definition: String) throws {
+    let stmt = try prepare("PRAGMA table_info(\(table));")
+    defer { sqlite3_finalize(stmt) }
+    var exists = false
+    while sqlite3_step(stmt) == SQLITE_ROW {
+      if colText(stmt, 1) == column {
+        exists = true
+        break
+      }
+    }
+    if !exists {
+      try exec("ALTER TABLE \(table) ADD COLUMN \(column) \(definition);")
+    }
   }
 
   // MARK: - Low-level helpers
@@ -429,8 +448,8 @@ public final class SQLiteStore {
         let stmt = try prepare("""
           INSERT OR IGNORE INTO transactions (
             id, account_id, import_batch_id, posted_date, amount_cents, raw_description,
-            clean_merchant, kind, transfer_pair_id, dedupe_key, notes, is_reviewed
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            clean_merchant, kind, transfer_pair_id, dedupe_key, notes, is_reviewed, spend_class_override
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """)
         defer { sqlite3_finalize(stmt) }
         bindText(stmt, 1, tx.id)
@@ -445,6 +464,7 @@ public final class SQLiteStore {
         bindText(stmt, 10, tx.dedupeKey)
         bindText(stmt, 11, tx.notes)
         sqlite3_bind_int64(stmt, 12, tx.isReviewed ? 1 : 0)
+        bindText(stmt, 13, tx.spendClassOverride?.rawValue)
 
         let rc = sqlite3_step(stmt)
         guard rc == SQLITE_DONE else {
@@ -477,7 +497,7 @@ public final class SQLiteStore {
   public func fetchTransactions() throws -> [Transaction] {
     let stmt = try prepare("""
       SELECT id, account_id, import_batch_id, posted_date, amount_cents, raw_description,
-             clean_merchant, kind, transfer_pair_id, dedupe_key, notes, is_reviewed
+             clean_merchant, kind, transfer_pair_id, dedupe_key, notes, is_reviewed, spend_class_override
       FROM transactions
       ORDER BY posted_date DESC, raw_description ASC;
     """)
@@ -496,7 +516,8 @@ public final class SQLiteStore {
         transferPairId: colText(stmt, 8),
         dedupeKey: colText(stmt, 9) ?? "",
         notes: colText(stmt, 10),
-        isReviewed: (colInt64(stmt, 11) ?? 0) != 0
+        isReviewed: (colInt64(stmt, 11) ?? 0) != 0,
+        spendClassOverride: colText(stmt, 12).flatMap { SpendClass(rawValue: $0) }
       ))
     }
     return items
@@ -521,7 +542,8 @@ public final class SQLiteStore {
         kind = ?,
         transfer_pair_id = ?,
         notes = ?,
-        is_reviewed = ?
+        is_reviewed = ?,
+        spend_class_override = ?
       WHERE id = ?;
     """) { stmt in
       bindText(stmt, 1, tx.cleanMerchant)
@@ -529,7 +551,8 @@ public final class SQLiteStore {
       bindText(stmt, 3, tx.transferPairId)
       bindText(stmt, 4, tx.notes)
       sqlite3_bind_int64(stmt, 5, tx.isReviewed ? 1 : 0)
-      bindText(stmt, 6, tx.id)
+      bindText(stmt, 6, tx.spendClassOverride?.rawValue)
+      bindText(stmt, 7, tx.id)
     }
   }
 
@@ -578,7 +601,7 @@ public final class SQLiteStore {
   public func fetchRules() throws -> [Rule] {
     let stmt = try prepare("""
       SELECT id, priority, match_type, pattern, account_filter, amount_sign_filter,
-             set_merchant, set_kind
+             set_merchant, set_kind, set_spend_class
       FROM rules ORDER BY priority ASC, pattern ASC;
     """)
     defer { sqlite3_finalize(stmt) }
@@ -592,7 +615,8 @@ public final class SQLiteStore {
         accountFilter: colText(stmt, 4),
         amountSignFilter: colText(stmt, 5).flatMap { AmountSignFilter(rawValue: $0) },
         setMerchant: colText(stmt, 6),
-        setKind: colText(stmt, 7).flatMap { TransactionKind(rawValue: $0) }
+        setKind: colText(stmt, 7).flatMap { TransactionKind(rawValue: $0) },
+        setSpendClass: colText(stmt, 8).flatMap { SpendClass(rawValue: $0) }
       ))
     }
     return items
@@ -602,9 +626,9 @@ public final class SQLiteStore {
     try run("""
       INSERT INTO rules (
         id, priority, match_type, pattern, account_filter, amount_sign_filter,
-        set_merchant, set_kind
+        set_merchant, set_kind, set_spend_class
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         priority = excluded.priority,
         match_type = excluded.match_type,
@@ -612,7 +636,8 @@ public final class SQLiteStore {
         account_filter = excluded.account_filter,
         amount_sign_filter = excluded.amount_sign_filter,
         set_merchant = excluded.set_merchant,
-        set_kind = excluded.set_kind;
+        set_kind = excluded.set_kind,
+        set_spend_class = excluded.set_spend_class;
     """) { stmt in
       bindText(stmt, 1, rule.id)
       sqlite3_bind_int64(stmt, 2, Int64(rule.priority))
@@ -622,6 +647,7 @@ public final class SQLiteStore {
       bindText(stmt, 6, rule.amountSignFilter?.rawValue)
       bindText(stmt, 7, rule.setMerchant)
       bindText(stmt, 8, rule.setKind?.rawValue)
+      bindText(stmt, 9, rule.setSpendClass?.rawValue)
     }
   }
 

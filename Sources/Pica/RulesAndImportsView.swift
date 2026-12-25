@@ -7,6 +7,7 @@ struct RulesAndImportsView: View {
   @State private var newPattern = ""
   @State private var newMerchant = ""
   @State private var newKind: TransactionKind? = nil
+  @State private var newSpendClass: SpendClass? = nil
   @State private var newMatchType: RuleMatchType = .contains
 
   @State private var newAccountName = ""
@@ -160,10 +161,11 @@ struct RulesAndImportsView: View {
         HStack(spacing: 9) {
           ruleMatchMenu
           pillTextField("Pattern (e.g. TRADER JOE)", text: $newPattern, monospaced: true)
-            .frame(minWidth: 190)
+            .frame(minWidth: 170)
           pillTextField("Clean merchant (optional)", text: $newMerchant)
-            .frame(minWidth: 180)
+            .frame(minWidth: 160)
           ruleKindMenu
+          ruleSpendClassMenu
           addRuleButton
         }
 
@@ -175,6 +177,7 @@ struct RulesAndImportsView: View {
           HStack(spacing: 9) {
             pillTextField("Clean merchant (optional)", text: $newMerchant)
             ruleKindMenu
+            ruleSpendClassMenu
             addRuleButton
           }
         }
@@ -216,6 +219,17 @@ struct RulesAndImportsView: View {
                   .padding(.horizontal, 9)
                   .padding(.vertical, 3)
                   .background(Capsule().fill(EditorialPalette.subtleFill))
+              }
+
+              if let sc = rule.setSpendClass {
+                Text(sc.label)
+                  .font(EditorialType.badge)
+                  .foregroundStyle(sc == .fixed ? EditorialPalette.slateBright : EditorialPalette.terracottaText)
+                  .padding(.horizontal, 9)
+                  .padding(.vertical, 3)
+                  .background(
+                    Capsule().fill((sc == .fixed ? AppTheme.neutralAccent : AppTheme.expenseColor).opacity(0.14))
+                  )
               }
 
               Spacer()
@@ -283,6 +297,30 @@ struct RulesAndImportsView: View {
     }
   }
 
+  private var ruleSpendClassMenu: some View {
+    EditorialMenuPill(label: newSpendClass?.label ?? "Auto spend") {
+      Button {
+        newSpendClass = nil
+      } label: {
+        HStack {
+          Text("Auto spend")
+          if newSpendClass == nil { Image(systemName: "checkmark") }
+        }
+      }
+      Divider()
+      ForEach(SpendClass.allCases) { sc in
+        Button {
+          newSpendClass = sc
+        } label: {
+          HStack {
+            Text(sc.label)
+            if newSpendClass == sc { Image(systemName: "checkmark") }
+          }
+        }
+      }
+    }
+  }
+
   private var addRuleButton: some View {
     EditorialActionPill(
       title: "Add Rule",
@@ -297,11 +335,13 @@ struct RulesAndImportsView: View {
         matchType: newMatchType,
         pattern: pattern,
         setMerchant: newMerchant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : newMerchant,
-        setKind: newKind
+        setKind: newKind,
+        setSpendClass: newSpendClass
       ))
       newPattern = ""
       newMerchant = ""
       newKind = nil
+      newSpendClass = nil
     }
   }
 
