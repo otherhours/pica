@@ -10,169 +10,175 @@ struct AmazonImportSheet: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      HStack {
+      HStack(spacing: 12) {
+        EditorialIconTile(symbol: "shippingbox.fill", tint: EditorialPalette.terracottaText, size: 40)
         VStack(alignment: .leading, spacing: 2) {
           Text("Import Amazon History")
-            .font(.title3.weight(.semibold))
+            .font(.system(size: 18, weight: .semibold, design: .rounded))
           Text("\(preview.sourceFilename) · \(preview.totalRows.formatted()) rows")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            .font(EditorialType.meta)
+            .foregroundStyle(EditorialPalette.mutedText)
         }
         Spacer()
-        Label("Amazon format detected", systemImage: "shippingbox.fill")
-          .font(.caption.weight(.medium))
-          .foregroundStyle(AppTheme.incomeColor)
+        Text("Amazon CSV")
+          .font(EditorialType.badge.weight(.semibold))
+          .foregroundStyle(EditorialPalette.terracottaText)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 4)
+          .background(Capsule().fill(AppTheme.expenseColor.opacity(0.15)))
       }
       .padding(20)
 
-      Divider()
+      EditorialRule()
 
       ScrollView {
-        VStack(alignment: .leading, spacing: 16) {
-          // Summary Strip
-          LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
-            statTile(
-              title: "Orders",
-              value: preview.uniqueOrderCount.formatted(),
-              subtitle: rangeSubtitle
+        VStack(alignment: .leading, spacing: 20) {
+          VStack(alignment: .leading, spacing: 4) {
+            SplitMoneyText(
+              cents: preview.estimatedTotalCents,
+              redacted: state.privacyMode,
+              wholeSize: 36,
+              fractionSize: 20,
+              tracking: -1.1
             )
-            statTile(
-              title: "Items Kept",
-              value: (preview.itemizedRowCount + preview.summaryOnlyCount).formatted(),
-              subtitle: "\(preview.places.count) shipping location\(preview.places.count == 1 ? "" : "s")"
-            )
-            statTile(
-              title: "Total Spend",
-              value: MoneyFormatter.format(cents: preview.estimatedTotalCents, wholeDollars: true, redacted: state.privacyMode),
-              subtitle: "Exact integer cents"
-            )
+            HStack(spacing: 10) {
+              Text("\(preview.uniqueOrderCount.formatted()) orders")
+              EditorialDot()
+              Text("\((preview.itemizedRowCount + preview.summaryOnlyCount).formatted()) items kept")
+              EditorialDot()
+              Text(rangeSubtitle)
+            }
+            .font(EditorialType.meta)
+            .foregroundStyle(EditorialPalette.mutedText)
+            .monospacedDigit()
           }
 
-          // Dedupe & Isolation Notice
           VStack(alignment: .leading, spacing: 8) {
-            Label("Stored separately from bank accounts", systemImage: "checkmark.shield.fill")
-              .font(.callout.weight(.semibold))
-              .foregroundStyle(AppTheme.incomeColor)
-            Text("Amazon orders live in their own local table and sidebar view, so they will not double-count against credit card or checking CSVs.")
-              .font(.caption)
-              .foregroundStyle(.secondary)
+            Label("Stored separately from bank accounts", systemImage: "lock.shield.fill")
+              .font(EditorialType.rowTitle.weight(.semibold))
+              .foregroundStyle(EditorialPalette.emeraldText)
+            Text("Amazon orders stay in their own local table so they never double-count against credit card or checking exports.")
+              .font(EditorialType.meta)
+              .foregroundStyle(EditorialPalette.mutedText)
 
             if preview.collapsedSummaryCount > 0 || preview.summaryOnlyCount > 0 || preview.zeroAmountCount > 0 || preview.skippedCount > 0 {
-              Divider()
-                .padding(.vertical, 2)
-              VStack(alignment: .leading, spacing: 4) {
+              EditorialRule(opacity: 0.7)
+                .padding(.vertical, 4)
+              VStack(alignment: .leading, spacing: 6) {
                 if preview.collapsedSummaryCount > 0 {
                   bullet(
                     icon: "arrow.triangle.merge",
-                    color: AppTheme.incomeColor,
-                    text: "\(preview.collapsedSummaryCount) overlapping order summary row\(preview.collapsedSummaryCount == 1 ? "" : "s") automatically collapsed (keeping itemized lines)"
+                    color: EditorialPalette.emeraldText,
+                    text: "\(preview.collapsedSummaryCount.formatted()) overlapping order summary row\(preview.collapsedSummaryCount == 1 ? "" : "s") collapsed (keeping itemized lines)"
                   )
                 }
                 if preview.summaryOnlyCount > 0 {
                   bullet(
                     icon: "doc.text",
-                    color: AppTheme.neutralAccent,
-                    text: "\(preview.summaryOnlyCount) summary-only row\(preview.summaryOnlyCount == 1 ? "" : "s") kept (no itemized lines present)"
+                    color: EditorialPalette.slateBright,
+                    text: "\(preview.summaryOnlyCount.formatted()) summary-only row\(preview.summaryOnlyCount == 1 ? "" : "s") kept"
                   )
                 }
                 if preview.zeroAmountCount > 0 {
                   bullet(
                     icon: "eye.slash",
-                    color: .secondary,
-                    text: "\(preview.zeroAmountCount) $0.00 row\(preview.zeroAmountCount == 1 ? "" : "s") imported (hidden by default in the Amazon view)"
+                    color: EditorialPalette.mutedText,
+                    text: "\(preview.zeroAmountCount.formatted()) $0.00 row\(preview.zeroAmountCount == 1 ? "" : "s") imported (hidden by default)"
                   )
                 }
                 if preview.skippedCount > 0 {
                   bullet(
                     icon: "exclamationmark.triangle",
-                    color: AppTheme.expenseColor,
-                    text: "\(preview.skippedCount) row\(preview.skippedCount == 1 ? "" : "s") skipped (missing date, title, ID, or amount)"
+                    color: EditorialPalette.terracottaText,
+                    text: "\(preview.skippedCount.formatted()) row\(preview.skippedCount == 1 ? "" : "s") skipped (missing date, title, ID, or amount)"
                   )
                 }
               }
             }
           }
-          .padding(14)
+          .padding(16)
           .frame(maxWidth: .infinity, alignment: .leading)
-          .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 12))
+          .cardSurface()
 
-          // Sample Preview
           VStack(alignment: .leading, spacing: 8) {
             Text("Sample Parsed Items")
-              .font(.caption.weight(.semibold))
-              .foregroundStyle(.secondary)
+              .font(EditorialType.metaStrong)
+              .foregroundStyle(EditorialPalette.mutedText)
 
             if preview.sampleItems.isEmpty {
               Text("No valid rows found in this file.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(EditorialType.body)
+                .foregroundStyle(EditorialPalette.mutedText)
             } else {
               VStack(spacing: 0) {
                 ForEach(Array(preview.sampleItems.enumerated()), id: \.element.id) { idx, item in
-                  HStack(spacing: 10) {
+                  HStack(spacing: 12) {
                     Text(item.purchasedDate)
-                      .font(.caption.monospacedDigit())
-                      .foregroundStyle(.secondary)
-                      .frame(width: 78, alignment: .leading)
-                    VStack(alignment: .leading, spacing: 1) {
+                      .font(EditorialType.meta.monospacedDigit())
+                      .foregroundStyle(EditorialPalette.mutedText)
+                      .frame(width: 86, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 2) {
                       Text(item.shortTitle)
-                        .font(.caption)
+                        .font(EditorialType.body.weight(.medium))
                         .lineLimit(1)
                       HStack(spacing: 6) {
                         Text(item.orderId)
-                          .font(.caption2.monospaced())
-                          .foregroundStyle(.tertiary)
+                          .font(EditorialType.mono)
+                          .foregroundStyle(EditorialPalette.mutedText)
                         if item.isSummary {
                           Text("Summary")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(AppTheme.neutralAccent)
+                            .font(EditorialType.badge)
+                            .foregroundStyle(EditorialPalette.slateBright)
                         } else if let qty = item.quantity, qty > 1 {
-                          Text("Qty ×\(qty)")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                          Text("×\(qty)")
+                            .font(EditorialType.badge)
+                            .foregroundStyle(EditorialPalette.mutedText)
                         }
                       }
                     }
                     Spacer()
-                    MoneyText(cents: item.amountCents, redacted: state.privacyMode)
-                      .font(.caption.weight(.semibold))
+                    SplitMoneyText(
+                      cents: item.amountCents,
+                      redacted: state.privacyMode,
+                      wholeSize: 13.5,
+                      fractionSize: 11.5
+                    )
                   }
                   .padding(.horizontal, 12)
-                  .padding(.vertical, 8)
+                  .padding(.vertical, 9)
                   if idx < preview.sampleItems.count - 1 {
-                    Divider()
+                    EditorialRule(opacity: 0.55)
                   }
                 }
               }
-              .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-              .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                  .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.75)
-              )
+              .cardSurface()
             }
           }
         }
         .padding(20)
       }
 
-      Divider()
+      EditorialRule()
 
       HStack {
-        Button("Cancel") {
+        EditorialActionPill(title: "Cancel") {
           state.pendingAmazonImport = nil
           dismiss()
         }
         Spacer()
-        Button("Import Locally") {
+        EditorialActionPill(
+          title: "Import Locally",
+          icon: "square.and.arrow.down",
+          tint: AppTheme.incomeColor,
+          disabled: preview.sampleItems.isEmpty
+        ) {
           state.completeAmazonImport()
         }
-        .buttonStyle(.glassProminent)
-        .tint(AppTheme.incomeColor)
-        .disabled(preview.sampleItems.isEmpty)
       }
       .padding(16)
     }
-    .frame(width: 600, height: 560)
+    .frame(width: 620, height: 550)
+    .background(EditorialPalette.canvasBase)
   }
 
   private var rangeSubtitle: String {
@@ -184,33 +190,16 @@ struct AmazonImportSheet: View {
     return y1 == y2 ? y1 : "\(y1)–\(y2)"
   }
 
-  private func statTile(title: String, value: String, subtitle: String) -> some View {
-    VStack(alignment: .leading, spacing: 3) {
-      Text(title)
-        .font(.caption2.weight(.medium))
-        .foregroundStyle(.secondary)
-      Text(value)
-        .font(.title3.weight(.semibold))
-        .monospacedDigit()
-      Text(subtitle)
-        .font(.caption2)
-        .foregroundStyle(.tertiary)
-        .lineLimit(1)
-    }
-    .padding(12)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .cardSurface()
-  }
-
   private func bullet(icon: String, color: Color, text: String) -> some View {
-    HStack(alignment: .firstTextBaseline, spacing: 7) {
+    HStack(alignment: .firstTextBaseline, spacing: 8) {
       Image(systemName: icon)
-        .font(.caption2)
+        .font(.system(size: 11.5))
         .foregroundStyle(color)
-        .frame(width: 12)
+        .frame(width: 14)
+        .accessibilityHidden(true)
       Text(text)
-        .font(.caption)
-        .foregroundStyle(.secondary)
+        .font(EditorialType.meta)
+        .foregroundStyle(EditorialPalette.mutedText)
     }
   }
 }

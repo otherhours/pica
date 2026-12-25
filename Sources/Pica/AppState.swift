@@ -80,8 +80,13 @@ final class AppState {
   var pendingImport: PendingCSVImport?
   var pendingAmazonImport: PendingAmazonImport?
   var statusMessage: String?
+  var toastActionLabel: String?
+  var toastAction: (() -> Void)?
+  var errorTitle: String = "Something went wrong"
   var errorMessage: String?
   var isDraggingFile: Bool = false
+  var showSidebar: Bool = true
+  var showShortcutsSheet: Bool = false
 
   init() {
     do {
@@ -204,14 +209,30 @@ final class AppState {
 
   // MARK: - Actions
 
-  func showToast(_ message: String) {
+  func showToast(_ message: String, actionLabel: String? = nil, action: (() -> Void)? = nil) {
     statusMessage = message
+    toastActionLabel = actionLabel
+    toastAction = action
+    let delaySeconds: Double = action != nil ? 6.0 : 3.5
     Task { @MainActor in
-      try? await Task.sleep(for: .seconds(3.5))
+      try? await Task.sleep(for: .seconds(delaySeconds))
       if self.statusMessage == message {
         self.statusMessage = nil
+        self.toastActionLabel = nil
+        self.toastAction = nil
       }
     }
+  }
+
+  func dismissToast() {
+    statusMessage = nil
+    toastActionLabel = nil
+    toastAction = nil
+  }
+
+  func setError(_ error: Error, title: String) {
+    errorTitle = title
+    errorMessage = error.localizedDescription
   }
 
   func presentCSVImporter() {
@@ -440,11 +461,17 @@ final class AppState {
 
   func deleteRule(id: String) {
     guard let store else { return }
+    let deleted = rules.first { $0.id == id }
     do {
       try store.deleteRule(id: id)
       reload()
+      if let deleted {
+        showToast("Deleted rule “\(deleted.pattern)”", actionLabel: "Undo") { [weak self] in
+          self?.addRule(deleted)
+        }
+      }
     } catch {
-      errorMessage = error.localizedDescription
+      setError(error, title: "Couldn’t delete rule")
     }
   }
 
@@ -473,7 +500,7 @@ final class AppState {
       reload()
       showToast("Undid import batch.")
     } catch {
-      errorMessage = error.localizedDescription
+      setError(error, title: "Couldn’t undo import")
     }
   }
 
