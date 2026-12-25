@@ -38,6 +38,10 @@ public enum SampleData {
       Rule(priority: 30, pattern: "APPLE.COM/BILL", setMerchant: "iCloud+", setKind: .expense),
       Rule(priority: 40, pattern: "BLUE BOTTLE", setMerchant: "Blue Bottle Coffee", setKind: .expense),
       Rule(priority: 40, pattern: "SHELL OIL", setMerchant: "Shell", setKind: .expense),
+      Rule(priority: 40, pattern: "DELTA AIR", setMerchant: "Delta Air Lines", setKind: .expense),
+      Rule(priority: 40, pattern: "REI.COM", setMerchant: "REI Co-op", setKind: .expense),
+      Rule(priority: 40, pattern: "REI RETURN", setMerchant: "REI Co-op", setKind: .refund),
+      Rule(priority: 40, pattern: "AMZN MKTP", setMerchant: "Amazon", setKind: .expense),
     ]
     for rule in starterRules {
       try store.upsertRule(rule)
@@ -74,9 +78,18 @@ public enum SampleData {
       cardLines.append("\(ym)-18,AMZN MKTP US*2H8K1,\(String(format: "%.2f", 64.90 + Double((idx % 4) * 29)))")
     }
 
-    // Extra recent retail charges
+    // Extra recent retail charges & realistic volatile spikes / refund
+    // October travel + gear spike
+    cardLines.append("2026-10-08,DELTA AIR LINES 00623,468.00")
+    cardLines.append("2026-10-15,REI.COM #88,215.40")
+    cardLines.append("2026-10-22,SQ *BISTRO VERDE,112.50")
+    // November refund for returned jacket
+    cardLines.append("2026-11-04,REI RETURN CREDIT,-145.00")
+    // December holiday discretionary uptick
+    cardLines.append("2026-12-07,AMZN MKTP US*9Q4L2,164.80")
+    cardLines.append("2026-12-13,SQ *BISTRO VERDE,98.40")
     cardLines.append("2026-12-22,SQ *CORNER BAKERY,14.50")
-    cardLines.append("2026-12-23,HARBOR BOOKSHOP,28.95")
+    cardLines.append("2026-12-23,HARBOR BOOKSHOP,78.95")
 
     let checkingProfile = BankProfile(
       name: "Northwind Checking",

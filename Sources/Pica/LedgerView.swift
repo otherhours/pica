@@ -29,6 +29,7 @@ private struct LedgerCacheKey: Equatable {
   let txCount: Int
   let txFingerprint: Int
   let accountFilter: String
+  let selectedYear: String
   let selectedMonth: String
   let searchQuery: String
   let sortField: LedgerSortField
@@ -52,12 +53,14 @@ struct LedgerView: View {
       hasher.combine(tx.id)
       hasher.combine(tx.cleanMerchant)
       hasher.combine(tx.kind.rawValue)
+      hasher.combine(tx.spendClassOverride?.rawValue ?? "")
     }
     hasher.combine(state.transactions.count)
     return LedgerCacheKey(
       txCount: state.transactions.count,
       txFingerprint: hasher.finalize(),
       accountFilter: state.accountFilter,
+      selectedYear: state.selectedYear,
       selectedMonth: state.selectedMonth,
       searchQuery: state.searchQuery,
       sortField: sortField,
@@ -99,7 +102,7 @@ struct LedgerView: View {
                 EditorialDot()
                 Text(state.selectedMonth.isEmpty ? "All months" : DateHelpers.monthLabel(state.selectedMonth))
                 EditorialDot()
-                Text(state.accountFilter.isEmpty ? "All accounts" : (state.accountMap[state.accountFilter]?.name ?? "Account"))
+                Text(state.accountFilterLabel)
               }
               .font(.system(size: 13.5))
               .foregroundStyle(EditorialPalette.mutedText)
@@ -287,9 +290,14 @@ struct LedgerView: View {
   }
 
   private func rowView(_ tx: Transaction) -> some View {
-    EditorialLedgerRow(
+    let autoClass = DiscretionaryAnalytics.effectiveSpendClass(
+      for: tx,
+      autoFixedMerchants: state.autoFixedMerchantKeys
+    )
+    return EditorialLedgerRow(
       tx: tx,
       accountName: state.accountMap[tx.accountId]?.name ?? "Account",
+      effectiveSpendClass: autoClass,
       isExpanded: expandedTxID == tx.id,
       redacted: state.privacyMode,
       onToggle: {
@@ -302,6 +310,9 @@ struct LedgerView: View {
         updated.kind = kind
         updated.isReviewed = true
         state.updateTransaction(updated)
+      },
+      onChangeSpendClass: { spendClass in
+        state.setTransactionSpendClass(tx, spendClass: spendClass)
       },
       onCopy: { text, msg in
         NSPasteboard.general.clearContents()
@@ -318,10 +329,12 @@ struct LedgerView: View {
 private struct EditorialLedgerRow: View {
   let tx: Transaction
   let accountName: String
+  let effectiveSpendClass: SpendClass
   let isExpanded: Bool
   let redacted: Bool
   let onToggle: () -> Void
   let onChangeKind: (TransactionKind) -> Void
+  let onChangeSpendClass: (SpendClass?) -> Void
   let onCopy: (String, String) -> Void
   let onFilterMerchant: () -> Void
 
@@ -379,6 +392,13 @@ private struct EditorialLedgerRow: View {
                   .padding(.horizontal, 7)
                   .padding(.vertical, 1.5)
                   .background(Capsule().fill(AppTheme.incomeColor.opacity(0.14)))
+              } else if tx.kind == .expense && effectiveSpendClass == .fixed {
+                Text("Fixed")
+                  .font(EditorialType.badge)
+                  .foregroundStyle(EditorialPalette.slateBright)
+                  .padding(.horizontal, 7)
+                  .padding(.vertical, 1.5)
+                  .background(Capsule().fill(AppTheme.neutralAccent.opacity(0.14)))
               }
             }
 
@@ -454,6 +474,39 @@ private struct EditorialLedgerRow: View {
               }
               .buttonStyle(.plain)
               .accessibilityAddTraits(active ? [.isSelected] : [])
+            }
+          }
+
+          if tx.kind == .expense || tx.kind == .refund {
+            HStack(spacing: 6) {
+              Text("Spend")
+                .font(EditorialType.metaStrong)
+                .foregroundStyle(EditorialPalette.mutedText)
+                .padding(.trailing, 4)
+
+              let options: [(label: String, value: SpendClass?)] = [
+                ("Auto (\(effectiveSpendClass.label))", nil),
+                ("Fixed", .fixed),
+                ("Discretionary", .discretionary),
+              ]
+              ForEach(options, id: \.label) { opt in
+                let active = tx.spendClassOverride == opt.value
+                Button {
+                  onChangeSpendClass(opt.value)
+                } label: {
+                  Text(opt.label)
+                    .font(EditorialType.badge.weight(active ? .semibold : .medium))
+                    .foregroundStyle(active ? .primary : EditorialPalette.mutedText)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 4.5)
+                    .background(Capsule().fill(active ? AppTheme.expenseColor.opacity(0.20) : EditorialPalette.subtleFill))
+                    .overlay(
+                      Capsule().strokeBorder(active ? EditorialPalette.terracottaBright.opacity(0.45) : EditorialPalette.hairline, lineWidth: 0.7)
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(active ? [.isSelected] : [])
+              }
             }
           }
 

@@ -99,7 +99,9 @@ final class AppState {
   var selectedYear: String = "" // "" means All Years
   var selectedMonth: String = "" // "" means All Months
   var searchQuery: String = ""
-  var accountFilter: String = "" // "" means All Accounts
+  var accountFilter: String = "" // "" means All Accounts, or AccountScope group token, or account ID
+  var spendingLens: SpendingLens = .creditCards
+  var hasUserPickedSpendingLens: Bool = false
   var privacyMode: Bool = false
 
   var accounts: [Account] = []
@@ -110,6 +112,9 @@ final class AppState {
   var amazonItems: [AmazonItem] = []
   var amazonBatches: [AmazonImportBatch] = []
   var snapshots: [AccountSnapshot] = []
+  private(set) var dataRevision: Int = 0
+  private(set) var cachedAccountMap: [String: Account] = [:]
+  private(set) var cachedAutoFixedMerchantKeys: Set<String> = []
 
   var dismissedTransferPairIds: Set<String> = []
   var pendingImport: PendingCSVImport?
@@ -156,12 +161,20 @@ final class AppState {
       amazonItems = try store.fetchAmazonItems()
       amazonBatches = try store.fetchAmazonImportBatches()
       snapshots = try store.fetchAccountSnapshots()
+      cachedAccountMap = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0) })
+      cachedAutoFixedMerchantKeys = DiscretionaryAnalytics.autoFixedMerchantKeys(from: transactions)
+      dataRevision &+= 1
 
       if !selectedYear.isEmpty && !availableYears.contains(selectedYear) {
         selectedYear = ""
       }
       if !selectedMonth.isEmpty && !availableMonths.contains(selectedMonth) {
         selectedMonth = ""
+      }
+      if accountScope == .creditCards && !hasCreditCardAccounts {
+        accountFilter = ""
+      } else if accountScope == .bankAccounts && !hasBankAccounts {
+        accountFilter = ""
       }
     } catch {
       errorMessage = error.localizedDescription
@@ -180,9 +193,71 @@ final class AppState {
     return all.filter { $0.hasPrefix("\(selectedYear)-") }
   }
 
+  var accountScope: AccountScope {
+    AccountScope(rawToken: accountFilter)
+  }
+
+  var hasCreditCardAccounts: Bool {
+    accounts.contains { $0.kind == .credit }
+  }
+
+  var creditCardAccountCount: Int {
+    accounts.filter { $0.kind == .credit }.count
+  }
+
+  var hasBankAccounts: Bool {
+    accounts.contains { $0.kind == .checking || $0.kind == .savings }
+  }
+
+  var accountFilterLabel: String {
+    switch accountScope {
+    case .all:
+      return "All Accounts"
+    case .creditCards:
+      return "All Credit Cards"
+    case .bankAccounts:
+      return "Checking & Savings"
+    case .account(let id):
+      return accountMap[id]?.name ?? "Account"
+    }
+  }
+
+  var resolvedSpendingLens: SpendingLens {
+    if !hasUserPickedSpendingLens {
+      if accountScope == .bankAccounts {
+        return .discretionary
+      }
+      if case .account(let id) = accountScope, accountMap[id]?.kind != .credit {
+        return .discretionary
+      }
+      return hasCreditCardAccounts ? .creditCards : .discretionary
+    }
+    if spendingLens == .creditCards && !hasCreditCardAccounts {
+      return .discretionary
+    }
+    return spendingLens
+  }
+
+  func selectSpendingLens(_ lens: SpendingLens) {
+    spendingLens = lens
+    hasUserPickedSpendingLens = true
+    if lens == .creditCards {
+      switch accountScope {
+      case .bankAccounts:
+        accountFilter = ""
+      case .account(let id) where accountMap[id]?.kind != .credit:
+        accountFilter = ""
+      default:
+        break
+      }
+    }
+  }
+
   var scopedTransactions: [Transaction] {
-    transactions.filter { tx in
-      if !accountFilter.isEmpty && tx.accountId != accountFilter {
+    let map = accountMap
+    let scope = accountScope
+    return transactions.filter { tx in
+      if !scope.matches(accountId: tx.accountId, accountMap: map) {
         return false
       }
       if !selectedYear.isEmpty && !tx.postedDate.hasPrefix("\(selectedYear)-") {
@@ -196,8 +271,10 @@ final class AppState {
   }
 
   var accountFilteredTransactions: [Transaction] {
-    transactions.filter { tx in
-      if !accountFilter.isEmpty && tx.accountId != accountFilter {
+    let map = accountMap
+    let scope = accountScope
+    return transactions.filter { tx in
+      if !scope.matches(accountId: tx.accountId, accountMap: map) {
         return false
       }
       if !selectedYear.isEmpty && !tx.postedDate.hasPrefix("\(selectedYear)-") {
@@ -205,6 +282,11 @@ final class AppState {
       }
       return true
     }
+  }
+
+  var yearFilteredTransactions: [Transaction] {
+    guard !selectedYear.isEmpty else { return transactions }
+    return transactions.filter { $0.postedDate.hasPrefix("\(selectedYear)-") }
   }
 
   var monthlyCashFlow: [MonthlyCashFlowPoint] {
@@ -216,9 +298,8 @@ final class AppState {
   }
 
   var balanceTrendSeries: [BalanceTrendPoint] {
-    let scopedAccounts = accountFilter.isEmpty
-      ? accounts
-      : accounts.filter { $0.id == accountFilter }
+    let scope = accountScope
+    let scopedAccounts = accounts.filter { scope.matches(account: $0) }
     return BalanceSnapshotEngine.buildTrendSeries(snapshots: snapshots, accounts: scopedAccounts)
   }
 
@@ -227,13 +308,97 @@ final class AppState {
   }
 
   var cumulativeAccountFlows: [AccountFlowPoint] {
-    let scopedAccounts = accountFilter.isEmpty
-      ? accounts
-      : accounts.filter { $0.id == accountFilter }
-    let txs = selectedYear.isEmpty
-      ? transactions
-      : transactions.filter { $0.postedDate.hasPrefix("\(selectedYear)-") }
-    return BalanceSnapshotEngine.cumulativeFlowSeries(transactions: txs, accounts: scopedAccounts)
+    let scope = accountScope
+    let scopedAccounts = accounts.filter { scope.matches(account: $0) }
+    return BalanceSnapshotEngine.cumulativeFlowSeries(transactions: yearFilteredTransactions, accounts: scopedAccounts)
+  }
+
+  var autoFixedMerchantKeys: Set<String> {
+    cachedAutoFixedMerchantKeys
+  }
+
+  var discretionarySummary: DiscretionarySummary {
+    DiscretionaryAnalytics.buildSummary(
+      transactions: accountFilteredTransactions,
+      precomputedAutoFixed: cachedAutoFixedMerchantKeys,
+      accounts: accounts,
+      lens: resolvedSpendingLens
+    )
+  }
+
+  var activeSpendingTargetMonth: String? {
+    if !selectedMonth.isEmpty {
+      return selectedMonth
+    }
+    return discretionarySummary.latestMonth?.yearMonth
+  }
+
+  var activeDiscretionaryPace: MonthPaceSeries? {
+    guard let target = activeSpendingTargetMonth else { return nil }
+    return DiscretionaryAnalytics.buildMonthPace(
+      transactions: accountFilteredTransactions,
+      precomputedAutoFixed: cachedAutoFixedMerchantKeys,
+      accounts: accounts,
+      lens: resolvedSpendingLens,
+      targetMonth: target
+    )
+  }
+
+  var activeDiscretionaryDrivers: DiscretionaryMonthDrivers? {
+    guard let target = activeSpendingTargetMonth else { return nil }
+    let summary = discretionarySummary
+    return DiscretionaryAnalytics.monthDrivers(
+      transactions: accountFilteredTransactions,
+      precomputedAutoFixed: cachedAutoFixedMerchantKeys,
+      precomputedSummary: summary,
+      accounts: accounts,
+      lens: resolvedSpendingLens,
+      targetMonth: target
+    )
+  }
+
+  var scopedMerchantBreakdown: [MerchantSpend] {
+    DiscretionaryAnalytics.merchantBreakdown(
+      transactions: accountFilteredTransactions,
+      precomputedAutoFixed: cachedAutoFixedMerchantKeys,
+      accounts: accounts,
+      lens: resolvedSpendingLens,
+      yearMonth: selectedMonth.isEmpty ? nil : selectedMonth
+    )
+  }
+
+  var overviewVolatileLens: SpendingLens {
+    if accountScope == .bankAccounts {
+      return .discretionary
+    }
+    if case .account(let id) = accountScope, accountMap[id]?.kind != .credit {
+      return .discretionary
+    }
+    return hasCreditCardAccounts ? .creditCards : .discretionary
+  }
+
+  var overviewVolatileSummary: DiscretionarySummary {
+    DiscretionaryAnalytics.buildSummary(
+      transactions: accountFilteredTransactions,
+      precomputedAutoFixed: cachedAutoFixedMerchantKeys,
+      accounts: accounts,
+      lens: overviewVolatileLens
+    )
+  }
+
+  var overviewVolatileDrivers: DiscretionaryMonthDrivers? {
+    let targetMonth = selectedMonth.isEmpty ? availableMonths.first : selectedMonth
+    guard let targetMonth, !targetMonth.isEmpty else { return nil }
+    let summary = overviewVolatileSummary
+    return DiscretionaryAnalytics.monthDrivers(
+      transactions: accountFilteredTransactions,
+      precomputedAutoFixed: cachedAutoFixedMerchantKeys,
+      precomputedSummary: summary,
+      accounts: accounts,
+      lens: overviewVolatileLens,
+      targetMonth: targetMonth,
+      maxItems: 5
+    )
   }
 
   var moneyFlowSummary: MoneyFlowSummary {
@@ -295,7 +460,7 @@ final class AppState {
   }
 
   var accountMap: [String: Account] {
-    Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0) })
+    cachedAccountMap
   }
 
   // MARK: - Actions
@@ -625,6 +790,54 @@ final class AppState {
     updated.kind = .ignored
     updated.isReviewed = true
     updateTransaction(updated)
+  }
+
+  func setTransactionSpendClass(_ tx: Transaction, spendClass: SpendClass?) {
+    var updated = tx
+    updated.spendClassOverride = spendClass
+    updated.isReviewed = true
+    updateTransaction(updated)
+    let label = spendClass?.label ?? "Auto"
+    showToast("Marked “\(tx.cleanMerchant)” as \(label).")
+  }
+
+  func setMerchantSpendClass(merchant: String, spendClass: SpendClass?) {
+    guard let store else { return }
+    let key = merchant.lowercased()
+    do {
+      let existingRules = try store.fetchRules()
+      if var matchingRule = existingRules.first(where: {
+        ($0.setMerchant?.lowercased() == key) || ($0.pattern.lowercased() == key)
+      }) {
+        matchingRule.setSpendClass = spendClass
+        try store.upsertRule(matchingRule)
+      } else if let spendClass {
+        try store.upsertRule(Rule(
+          priority: 60,
+          matchType: .contains,
+          pattern: merchant,
+          setMerchant: merchant,
+          setSpendClass: spendClass
+        ))
+      }
+
+      let allTx = try store.fetchTransactions()
+      var updatedCount = 0
+      for tx in allTx where tx.cleanMerchant.lowercased() == key && tx.kind != .transfer && tx.kind != .ignored {
+        if tx.spendClassOverride != spendClass {
+          var updated = tx
+          updated.spendClassOverride = spendClass
+          try store.updateTransaction(updated)
+          updatedCount += 1
+        }
+      }
+
+      reload()
+      let label = spendClass?.label ?? "Auto"
+      showToast("Marked \(merchant) as \(label) (\(updatedCount) row\(updatedCount == 1 ? "" : "s")).")
+    } catch {
+      setError(error, title: "Couldn’t update spend classification")
+    }
   }
 
   func linkTransfer(_ candidate: TransferCandidate) {

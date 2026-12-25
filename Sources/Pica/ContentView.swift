@@ -309,18 +309,36 @@ struct ContentView: View {
 
       if !state.accounts.isEmpty && state.selectedSection != .settings && state.selectedSection != .amazon {
         EditorialMenuPill(
-          label: state.accountFilter.isEmpty
-            ? "All Accounts"
-            : (state.accountMap[state.accountFilter]?.name ?? "Account"),
+          label: state.accountFilterLabel,
           isActive: !state.accountFilter.isEmpty,
-          activeTint: AppTheme.incomeColor
+          activeTint: state.accountScope == .creditCards ? AppTheme.expenseColor : AppTheme.incomeColor
         ) {
           Button {
             state.accountFilter = ""
           } label: {
             HStack {
               Text("All Accounts")
-              if state.accountFilter.isEmpty { Image(systemName: "checkmark") }
+              if state.accountScope == .all { Image(systemName: "checkmark") }
+            }
+          }
+          if state.hasCreditCardAccounts {
+            Button {
+              state.accountFilter = AccountScope.creditCardsToken
+            } label: {
+              HStack {
+                Text("All Credit Cards")
+                if state.accountScope == .creditCards { Image(systemName: "checkmark") }
+              }
+            }
+          }
+          if state.hasBankAccounts {
+            Button {
+              state.accountFilter = AccountScope.bankAccountsToken
+            } label: {
+              HStack {
+                Text("Checking & Savings")
+                if state.accountScope == .bankAccounts { Image(systemName: "checkmark") }
+              }
             }
           }
           Divider()

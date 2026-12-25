@@ -54,6 +54,20 @@ public enum TransactionKind: String, Codable, CaseIterable, Identifiable, Sendab
   }
 }
 
+public enum SpendClass: String, Codable, CaseIterable, Identifiable, Sendable {
+  case fixed
+  case discretionary
+
+  public var id: String { rawValue }
+
+  public var label: String {
+    switch self {
+    case .fixed: return "Fixed"
+    case .discretionary: return "Discretionary"
+    }
+  }
+}
+
 
 public enum RuleMatchType: String, Codable, CaseIterable, Identifiable, Sendable {
   case contains
@@ -201,6 +215,8 @@ public struct Transaction: Identifiable, Codable, Equatable, Sendable {
   public var dedupeKey: String
   public var notes: String?
   public var isReviewed: Bool
+  /// Optional user/rule override for Fixed vs. Discretionary spending classification (`nil` = automatic).
+  public var spendClassOverride: SpendClass?
 
   public init(
     id: String = UUID().uuidString,
@@ -214,7 +230,8 @@ public struct Transaction: Identifiable, Codable, Equatable, Sendable {
     transferPairId: String? = nil,
     dedupeKey: String,
     notes: String? = nil,
-    isReviewed: Bool = false
+    isReviewed: Bool = false,
+    spendClassOverride: SpendClass? = nil
   ) {
     self.id = id
     self.accountId = accountId
@@ -228,6 +245,7 @@ public struct Transaction: Identifiable, Codable, Equatable, Sendable {
     self.dedupeKey = dedupeKey
     self.notes = notes
     self.isReviewed = isReviewed
+    self.spendClassOverride = spendClassOverride
   }
 
   public var yearMonth: String {
@@ -244,6 +262,7 @@ public struct Rule: Identifiable, Codable, Equatable, Sendable {
   public var amountSignFilter: AmountSignFilter?
   public var setMerchant: String?
   public var setKind: TransactionKind?
+  public var setSpendClass: SpendClass?
 
   public init(
     id: String = UUID().uuidString,
@@ -253,7 +272,8 @@ public struct Rule: Identifiable, Codable, Equatable, Sendable {
     accountFilter: String? = nil,
     amountSignFilter: AmountSignFilter? = nil,
     setMerchant: String? = nil,
-    setKind: TransactionKind? = nil
+    setKind: TransactionKind? = nil,
+    setSpendClass: SpendClass? = nil
   ) {
     self.id = id
     self.priority = priority
@@ -263,6 +283,7 @@ public struct Rule: Identifiable, Codable, Equatable, Sendable {
     self.amountSignFilter = amountSignFilter
     self.setMerchant = setMerchant
     self.setKind = setKind
+    self.setSpendClass = setSpendClass
   }
 }
 
@@ -501,13 +522,55 @@ public enum DateHelpers {
     return String(format: "%04d-%02d-%02d", c.year ?? 1970, c.month ?? 1, c.day ?? 1)
   }
 
+  private static let shortMonthNames = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+  ]
+
+  /// Fast exact Gregorian civil-to-days-since-1970-01-01 (Howard Hinnant algorithm).
+  private static func daysFromCivil(year: Int, month: Int, day: Int) -> Int {
+    let y = year - (month <= 2 ? 1 : 0)
+    let era = (y >= 0 ? y : y - 399) / 400
+    let yoe = y - era * 400
+    let doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146_097 + doe - 719_468
+  }
+
+  private static func isLeapYear(_ year: Int) -> Bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+  }
+
+  private static func maxDaysInMonth(year: Int, month: Int) -> Int {
+    switch month {
+    case 1, 3, 5, 7, 8, 10, 12: return 31
+    case 4, 6, 9, 11: return 30
+    case 2: return isLeapYear(year) ? 29 : 28
+    default: return 0
+    }
+  }
+
+  private static func parseISOComponents(_ iso: String) -> (year: Int, month: Int, day: Int)? {
+    let utf8 = Array(iso.utf8)
+    guard utf8.count >= 10, utf8[4] == 45, utf8[7] == 45 else { return nil }
+    func digits(_ start: Int, _ count: Int) -> Int? {
+      var acc = 0
+      for i in start..<(start + count) {
+        let b = utf8[i]
+        guard b >= 48 && b <= 57 else { return nil }
+        acc = acc * 10 + Int(b - 48)
+      }
+      return acc
+    }
+    guard let y = digits(0, 4), let m = digits(5, 2), let d = digits(8, 2) else { return nil }
+    guard (1...12).contains(m), d >= 1, d <= maxDaysInMonth(year: y, month: m) else { return nil }
+    return (y, m, d)
+  }
+
   public static func parseISODate(_ iso: String) -> Date? {
-    let f = DateFormatter()
-    f.locale = posixLocale
-    f.timeZone = TimeZone(secondsFromGMT: 0)
-    f.dateFormat = "yyyy-MM-dd"
-    f.isLenient = false
-    return f.date(from: String(iso.prefix(10)))
+    guard let c = parseISOComponents(iso) else { return nil }
+    let days = daysFromCivil(year: c.year, month: c.month, day: c.day)
+    return Date(timeIntervalSince1970: TimeInterval(days) * 86_400)
   }
 
   public static func stripTimezoneLabel(_ raw: String) -> String {
@@ -579,8 +642,9 @@ public enum DateHelpers {
   }
 
   public static func daysBetween(_ isoA: String, _ isoB: String) -> Int? {
-    guard let a = parseISODate(isoA), let b = parseISODate(isoB) else { return nil }
-    return utcCalendar.dateComponents([.day], from: a, to: b).day
+    guard let a = parseISOComponents(isoA), let b = parseISOComponents(isoB) else { return nil }
+    return daysFromCivil(year: b.year, month: b.month, day: b.day)
+      - daysFromCivil(year: a.year, month: a.month, day: a.day)
   }
 
   public static func addDays(_ iso: String, _ days: Int) -> String {
@@ -592,25 +656,35 @@ public enum DateHelpers {
   }
 
   public static func monthLabel(_ yearMonth: String) -> String {
-    let f = DateFormatter()
-    f.locale = posixLocale
-    f.timeZone = TimeZone(secondsFromGMT: 0)
-    f.dateFormat = "yyyy-MM"
-    guard let date = f.date(from: yearMonth) else { return yearMonth }
-
-    let out = DateFormatter()
-    out.locale = Locale.current
-    out.timeZone = TimeZone(secondsFromGMT: 0)
-    out.dateFormat = "MMM yy"
-    return out.string(from: date)
+    let utf8 = Array(yearMonth.utf8)
+    guard utf8.count >= 7, utf8[4] == 45 else { return yearMonth }
+    func digits(_ start: Int, _ count: Int) -> Int? {
+      var acc = 0
+      for i in start..<(start + count) {
+        let b = utf8[i]
+        guard b >= 48 && b <= 57 else { return nil }
+        acc = acc * 10 + Int(b - 48)
+      }
+      return acc
+    }
+    guard let year = digits(0, 4), let month = digits(5, 2), (1...12).contains(month) else {
+      return yearMonth
+    }
+    let shortYear = String(format: "%02d", year % 100)
+    return "\(shortMonthNames[month - 1]) \(shortYear)"
   }
 
   public static func shortDateLabel(_ iso: String) -> String {
-    guard let date = parseISODate(iso) else { return iso }
-    let out = DateFormatter()
-    out.locale = Locale.current
-    out.timeZone = TimeZone(secondsFromGMT: 0)
-    out.dateFormat = "MMM d, yyyy"
-    return out.string(from: date)
+    guard let c = parseISOComponents(iso) else { return iso }
+    return "\(shortMonthNames[c.month - 1]) \(c.day), \(c.year)"
+  }
+
+  /// Extracts calendar day-of-month (`1...31`) directly from a `YYYY-MM-DD` string.
+  public static func dayOfMonth(_ iso: String) -> Int? {
+    let parts = iso.prefix(10).split(separator: "-")
+    guard parts.count == 3, let day = Int(parts[2]), (1...31).contains(day) else {
+      return nil
+    }
+    return day
   }
 }

@@ -405,15 +405,12 @@ struct OverviewView: View {
           case .active(let location):
             guard let plotFrame = proxy.plotFrame else { return }
             let x = location.x - geo[plotFrame].origin.x
-            if let ym: String = proxy.value(atX: x) {
-              withAnimation(editorialMotion(.easeOut(duration: 0.08), reduceMotion: reduceMotion)) {
-                hoveredMonth = ym
-              }
-            } else {
-              hoveredMonth = nil
+            let ym: String? = proxy.value(atX: x)
+            if hoveredMonth != ym {
+              hoveredMonth = ym
             }
           case .ended:
-            withAnimation(editorialMotion(.easeOut(duration: 0.14), reduceMotion: reduceMotion)) {
+            if hoveredMonth != nil {
               hoveredMonth = nil
             }
           }
@@ -439,21 +436,93 @@ struct OverviewView: View {
         .padding(.bottom, 22)
 
       HStack(alignment: .top, spacing: 36) {
-        // Left: Why did this month move? (Spike drivers vs. 3M baseline)
+        // Left: Why did this month move? (Volatile card & discretionary drivers vs. typical)
         VStack(alignment: .leading, spacing: 14) {
           HStack {
-            Text(state.activeMonthVariance.map { "\(DateHelpers.monthLabel($0.yearMonth)) Drivers" } ?? "Month Drivers")
-              .font(EditorialType.sectionTitle)
+            Text(
+              state.overviewVolatileDrivers.map {
+                let prefix = DateHelpers.monthLabel($0.yearMonth)
+                return state.overviewVolatileLens == .creditCards
+                  ? "\(prefix) Card Drivers"
+                  : "\(prefix) Discretionary Drivers"
+              } ?? "Month Drivers"
+            )
+            .font(EditorialType.sectionTitle)
             Spacer()
-            Button("Open Ledger") {
-              state.selectedSection = .ledger
+            Button("Open Spending") {
+              state.selectedSection = .spending
             }
             .buttonStyle(.plain)
             .font(EditorialType.controlRegular)
             .foregroundStyle(EditorialPalette.mutedText)
           }
 
-          if let variance = state.activeMonthVariance {
+          if let drivers = state.overviewVolatileDrivers, !drivers.merchantAnomalies.isEmpty {
+            if let delta = drivers.deltaFromTypicalCents, let typical = drivers.typicalMonthlyCents, typical > 0 {
+              HStack(spacing: 8) {
+                Text(MoneyFormatter.format(cents: delta, showPlus: true, wholeDollars: true, redacted: state.privacyMode))
+                  .font(EditorialType.control)
+                  .foregroundStyle(delta > 0 ? EditorialPalette.terracottaText : EditorialPalette.emeraldText)
+                  .monospacedDigit()
+                Text("vs. typical \(MoneyFormatter.format(cents: typical, wholeDollars: true, redacted: state.privacyMode))/mo")
+                  .font(EditorialType.meta)
+                  .foregroundStyle(EditorialPalette.mutedText)
+              }
+            }
+
+            VStack(spacing: 0) {
+              ForEach(drivers.merchantAnomalies.prefix(5)) { item in
+                Button {
+                  state.selectedMonth = drivers.yearMonth
+                  state.searchQuery = item.merchant
+                  state.selectedSection = .ledger
+                } label: {
+                  HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                      HStack(spacing: 6) {
+                        Text(item.merchant)
+                          .font(EditorialType.rowTitle)
+                          .foregroundStyle(.primary)
+                          .lineLimit(1)
+                        if item.isOneOff {
+                          Text("One-off")
+                            .font(EditorialType.badge)
+                            .foregroundStyle(EditorialPalette.terracottaText)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(AppTheme.expenseColor.opacity(0.14)))
+                        }
+                      }
+                      Text(
+                        item.typicalMonthlyCents > 0
+                          ? "\(item.transactionCount) charge\(item.transactionCount == 1 ? "" : "s") · avg \(MoneyFormatter.format(cents: item.typicalMonthlyCents, wholeDollars: true, redacted: state.privacyMode))/mo"
+                          : "\(item.transactionCount) charge\(item.transactionCount == 1 ? "" : "s") in \(DateHelpers.monthLabel(drivers.yearMonth))"
+                      )
+                      .font(EditorialType.meta)
+                      .foregroundStyle(EditorialPalette.mutedText)
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 2) {
+                      Text(MoneyFormatter.format(cents: item.monthCents, wholeDollars: true, redacted: state.privacyMode))
+                        .font(EditorialType.rowTitle)
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                      if item.deltaCents != 0 && !state.privacyMode {
+                        Text("\(MoneyFormatter.format(cents: item.deltaCents, showPlus: true, wholeDollars: true)) vs avg")
+                          .font(EditorialType.meta)
+                          .monospacedDigit()
+                          .foregroundStyle(item.deltaCents > 0 ? EditorialPalette.terracottaText : EditorialPalette.emeraldText)
+                      }
+                    }
+                  }
+                  .padding(.vertical, 8)
+                  .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                EditorialRule(opacity: 0.45)
+              }
+            }
+          } else if let variance = state.activeMonthVariance {
             if let delta = variance.netDeltaFromBaselineCents {
               HStack(spacing: 8) {
                 Text(MoneyFormatter.format(cents: delta, showPlus: true, wholeDollars: true, redacted: state.privacyMode))
@@ -555,19 +624,62 @@ struct OverviewView: View {
             }
           }
 
+          let volatileSummary = state.overviewVolatileSummary
+          let activeVolatileMonth = state.selectedMonth.isEmpty
+            ? volatileSummary.latestMonth
+            : volatileSummary.points.first(where: { $0.yearMonth == state.selectedMonth })
           let estMonthly = state.recurringSeries.reduce(Int64(0)) { $0 + $1.estimatedMonthlyCents }
-          if estMonthly > 0 {
+
+          if activeVolatileMonth != nil || estMonthly > 0 {
             EditorialRule(opacity: 0.5)
               .padding(.top, 4)
-            HStack {
-              Text("Recurring baseline")
-                .font(EditorialType.meta)
-                .foregroundStyle(EditorialPalette.mutedText)
-              Spacer()
-              Text("\(MoneyFormatter.format(cents: estMonthly, wholeDollars: true, redacted: state.privacyMode))/mo")
-                .font(EditorialType.control)
-                .monospacedDigit()
-                .foregroundStyle(.primary)
+
+            if let volatilePt = activeVolatileMonth {
+              Button {
+                state.selectedSection = .spending
+              } label: {
+                HStack(spacing: 8) {
+                  Text(state.overviewVolatileLens == .creditCards ? "Card spend (\(DateHelpers.monthLabel(volatilePt.yearMonth)))" : "Discretionary (\(DateHelpers.monthLabel(volatilePt.yearMonth)))")
+                    .font(EditorialType.meta)
+                    .foregroundStyle(EditorialPalette.mutedText)
+                  Spacer()
+                  Text(MoneyFormatter.format(cents: volatilePt.focusCents, wholeDollars: true, redacted: state.privacyMode))
+                    .font(EditorialType.control)
+                    .monospacedDigit()
+                    .foregroundStyle(volatilePt.isSpike ? EditorialPalette.terracottaText : .primary)
+                  if let pct = volatilePt.percentFromTypical, !state.privacyMode, volatileSummary.points.count >= 2 {
+                    let pctInt = Int((pct * 100).rounded())
+                    Text(pctInt > 0 ? "+\(pctInt)%" : "\(pctInt)%")
+                      .font(EditorialType.badge)
+                      .monospacedDigit()
+                      .foregroundStyle(volatilePt.isSpike ? EditorialPalette.terracottaText : (volatilePt.isQuiet ? EditorialPalette.emeraldText : EditorialPalette.mutedText))
+                      .padding(.horizontal, 7)
+                      .padding(.vertical, 1.5)
+                      .background(
+                        Capsule().fill(
+                          volatilePt.isSpike
+                            ? AppTheme.expenseColor.opacity(0.16)
+                            : (volatilePt.isQuiet ? AppTheme.incomeColor.opacity(0.14) : EditorialPalette.subtleFill)
+                        )
+                      )
+                  }
+                }
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+            }
+
+            if estMonthly > 0 {
+              HStack {
+                Text("Recurring baseline")
+                  .font(EditorialType.meta)
+                  .foregroundStyle(EditorialPalette.mutedText)
+                Spacer()
+                Text("\(MoneyFormatter.format(cents: estMonthly, wholeDollars: true, redacted: state.privacyMode))/mo")
+                  .font(EditorialType.control)
+                  .monospacedDigit()
+                  .foregroundStyle(.primary)
+              }
             }
           }
         }
