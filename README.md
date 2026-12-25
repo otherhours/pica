@@ -116,3 +116,7 @@ Pica intentionally omits budgeting goals, bank aggregator sync, multi-device clo
 - [`SECURITY.md`](SECURITY.md) — supported versions and private vulnerability reporting
 - [`CHANGELOG.md`](CHANGELOG.md) — release history
 - [`AGENTS.md`](AGENTS.md) — repository map and invariants for contributors and coding agents
+
+## License
+
+[MIT](LICENSE) © 2026 otherhours
