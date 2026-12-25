@@ -16,8 +16,15 @@ public enum SampleData {
       institution: "Ridge Card",
       signConvention: .positiveIsOutflow
     )
+    let brokerage = Account(
+      name: "Core Brokerage",
+      kind: .investment,
+      institution: "Meridian Investments",
+      signConvention: .positiveIsInflow
+    )
     try store.upsertAccount(checking)
     try store.upsertAccount(card)
+    try store.upsertAccount(brokerage)
 
     let starterRules: [Rule] = [
       Rule(priority: 10, pattern: "PAYROLL", setMerchant: "Employer Payroll", setCategoryId: "cat-income-salary", setKind: .income),
@@ -106,5 +113,39 @@ public enum SampleData {
       profile: cardProfile,
       store: store
     )
+
+    // Auto-link confident checking <-> card payment transfers so trends & flows are clean out of the box.
+    _ = try LedgerEngine.autoLinkHighConfidenceTransfers(store: store)
+
+    // Seed 6 months of fictional balance snapshots so Balances & Overview trend lines are populated immediately.
+    let checkingBalances: [Int64] = [842_000, 968_000, 1_104_500, 1_189_000, 1_312_000, 1_428_500]
+    let cardBalances: [Int64] = [-112_000, -116_500, -121_000, -125_500, -130_000, -138_800]
+    let brokerageCash: [Int64] = [420_000, 480_000, 510_000, 495_000, 620_000, 685_000]
+    let brokerageInv: [Int64] = [1_850_000, 1_912_000, 1_980_000, 2_045_000, 2_120_000, 2_260_000]
+
+    for (idx, ym) in months.enumerated() {
+      let date = "\(ym)-25"
+      try store.upsertAccountSnapshot(AccountSnapshot(
+        accountId: checking.id,
+        asOfDate: date,
+        balanceCents: checkingBalances[idx],
+        sourceKind: .manual
+      ))
+      try store.upsertAccountSnapshot(AccountSnapshot(
+        accountId: card.id,
+        asOfDate: date,
+        balanceCents: cardBalances[idx],
+        sourceKind: .manual
+      ))
+      try store.upsertAccountSnapshot(AccountSnapshot(
+        accountId: brokerage.id,
+        asOfDate: date,
+        balanceCents: brokerageCash[idx] + brokerageInv[idx],
+        cashCents: brokerageCash[idx],
+        investmentCents: brokerageInv[idx],
+        sourceFilename: "sample-balances.csv",
+        sourceKind: .fidelityBalances
+      ))
+    }
   }
 }

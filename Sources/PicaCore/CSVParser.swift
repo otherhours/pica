@@ -160,16 +160,34 @@ public enum CSVParser {
     }
     let detectedFormat = DateHelpers.detectDateFormat(from: dateSamples)
 
-    // Infer sign convention conservatively from account kind and sample values
+    // Infer sign convention conservatively from account kind, filename hints, and sample polarity shape.
     var convention: SignConvention = .positiveIsInflow
-    if accountKind == .credit, let amtCol = amountCol, let idx = headers.firstIndex(of: amtCol) {
+    if let amtCol = amountCol, let idx = headers.firstIndex(of: amtCol) {
       let parsed = sampleRows.compactMap { row in
         idx < row.count ? MoneyFormatter.parseCents(row[idx]) : nil
-      }
-      let positives = parsed.filter { $0 > 0 }.count
-      let negatives = parsed.filter { $0 < 0 }.count
-      if positives > negatives {
+      }.filter { $0 != 0 }
+      let positives = parsed.filter { $0 > 0 }
+      let negatives = parsed.filter { $0 < 0 }
+      let lowerName = suggestedName.lowercased()
+      let nameSuggestsCard = lowerName.contains("credit")
+        || lowerName.contains("card")
+        || lowerName.contains("visa")
+        || lowerName.contains("mastercard")
+        || lowerName.contains("amex")
+        || lowerName.contains("chase")
+        || lowerName.contains("-cc")
+        || lowerName.hasSuffix("cc")
+
+      if accountKind == .credit && positives.count > negatives.count {
         convention = .positiveIsOutflow
+      } else if !positives.isEmpty && !negatives.isEmpty {
+        let posAvg = Double(positives.reduce(0, +)) / Double(positives.count)
+        let negAvg = Double(negatives.map { abs($0) }.reduce(0, +)) / Double(negatives.count)
+        // Classic credit card export shape: many small positive charges vs. fewer large negative payments.
+        if (nameSuggestsCard && positives.count >= negatives.count)
+          || (positives.count >= negatives.count * 3 && negAvg >= posAvg * 2.5) {
+          convention = .positiveIsOutflow
+        }
       }
     }
 
