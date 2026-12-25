@@ -11,6 +11,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
   case recurring
   case triage
   case ledger
+  case amazon
   case settings
 
   var id: String { rawValue }
@@ -22,6 +23,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     case .recurring: return "Recurring"
     case .triage: return "Triage"
     case .ledger: return "Ledger"
+    case .amazon: return "Amazon"
     case .settings: return "Rules & Imports"
     }
   }
@@ -33,6 +35,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     case .recurring: return "repeat"
     case .triage: return "tray.full"
     case .ledger: return "list.bullet.rectangle"
+    case .amazon: return "shippingbox"
     case .settings: return "slider.horizontal.3"
     }
   }
@@ -43,6 +46,13 @@ struct PendingCSVImport: Identifiable {
   let url: URL
   let data: Data
   var preview: ImportPreviewResult
+}
+
+struct PendingAmazonImport: Identifiable {
+  let id = UUID()
+  let url: URL
+  let data: Data
+  var preview: AmazonImportPreview
 }
 
 @MainActor
@@ -63,9 +73,12 @@ final class AppState {
   var rules: [Rule] = []
   var batches: [ImportBatch] = []
   var profiles: [BankProfile] = []
+  var amazonItems: [AmazonItem] = []
+  var amazonBatches: [AmazonImportBatch] = []
 
   var dismissedTransferPairIds: Set<String> = []
   var pendingImport: PendingCSVImport?
+  var pendingAmazonImport: PendingAmazonImport?
   var statusMessage: String?
   var errorMessage: String?
   var isDraggingFile: Bool = false
@@ -97,6 +110,8 @@ final class AppState {
       rules = try store.fetchRules()
       batches = try store.fetchImportBatches()
       profiles = try store.fetchBankProfiles()
+      amazonItems = try store.fetchAmazonItems()
+      amazonBatches = try store.fetchAmazonImportBatches()
 
       if !selectedMonth.isEmpty && !availableMonths.contains(selectedMonth) {
         selectedMonth = ""
@@ -217,6 +232,19 @@ final class AppState {
     }
     do {
       let data = try Data(contentsOf: url)
+      if let parsedHeaders = try? CSVParser.parse(data: data).headers,
+         AmazonHistoryEngine.isAmazonHistoryCSV(headers: parsedHeaders) {
+        let amazonPreview = try AmazonHistoryEngine.previewCSV(
+          data: data,
+          sourceFilename: url.lastPathComponent
+        )
+        pendingAmazonImport = PendingAmazonImport(
+          url: url,
+          data: data,
+          preview: amazonPreview
+        )
+        return
+      }
       let preview = try LedgerEngine.previewCSV(
         data: data,
         sourceFilename: url.lastPathComponent,
@@ -227,6 +255,41 @@ final class AppState {
       pendingImport = PendingCSVImport(url: url, data: data, preview: preview)
     } catch {
       errorMessage = "Could not read \(url.lastPathComponent): \(error.localizedDescription)"
+    }
+  }
+
+  func completeAmazonImport() {
+    guard let store, let pending = pendingAmazonImport else { return }
+    do {
+      let outcome = try AmazonHistoryEngine.importCSV(
+        data: pending.data,
+        sourceFilename: pending.url.lastPathComponent,
+        store: store
+      )
+      pendingAmazonImport = nil
+      reload()
+      selectedSection = .amazon
+      if outcome.alreadyImportedFile {
+        showToast("Already imported \(pending.url.lastPathComponent) — skipped duplicate file.")
+      } else {
+        let collapsedNote = outcome.collapsedSummaryCount > 0
+          ? ", \(outcome.collapsedSummaryCount) overlapping summary rows collapsed"
+          : ""
+        showToast("Imported \(outcome.insertedCount) Amazon items (\(outcome.duplicateCount) duplicates\(collapsedNote)).")
+      }
+    } catch {
+      errorMessage = error.localizedDescription
+    }
+  }
+
+  func undoAmazonImportBatch(id: String) {
+    guard let store else { return }
+    do {
+      try store.deleteAmazonImportBatch(id: id)
+      reload()
+      showToast("Undid Amazon import batch.")
+    } catch {
+      errorMessage = error.localizedDescription
     }
   }
 

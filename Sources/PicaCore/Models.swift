@@ -539,6 +539,8 @@ public enum DateHelpers {
     "yyyy/MM/dd",
     "dd/MM/yyyy",
     "MMM d, yyyy",
+    "MMMM d, yyyy",
+    "MMMM d, yyyy h:mm a",
     "yyyyMMdd",
   ]
 
@@ -566,8 +568,19 @@ public enum DateHelpers {
     return f.date(from: String(iso.prefix(10)))
   }
 
+  public static func stripTimezoneLabel(_ raw: String) -> String {
+    guard let regex = try? NSRegularExpression(pattern: #"\s*\([A-Z]{2,5}\)\s*$"#) else {
+      return raw
+    }
+    return regex.stringByReplacingMatches(
+      in: raw,
+      range: NSRange(raw.startIndex..., in: raw),
+      withTemplate: ""
+    ).trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
   public static func parseBankDate(_ raw: String, preferredFormat: String?) -> String? {
-    let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleaned = stripTimezoneLabel(raw.trimmingCharacters(in: .whitespacesAndNewlines))
     if cleaned.isEmpty { return nil }
 
     let candidates: [String]
@@ -605,7 +618,9 @@ public enum DateHelpers {
   }
 
   public static func detectDateFormat(from samples: [String]) -> String {
-    let nonEmpty = samples.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    let nonEmpty = samples
+      .map { stripTimezoneLabel($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+      .filter { !$0.isEmpty }
     let formatter = DateFormatter()
     formatter.locale = posixLocale
     formatter.timeZone = TimeZone(secondsFromGMT: 0)

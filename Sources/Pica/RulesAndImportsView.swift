@@ -200,7 +200,7 @@ struct RulesAndImportsView: View {
           Text("Import History")
             .font(.headline)
           Divider()
-          if state.batches.isEmpty {
+          if state.batches.isEmpty && state.amazonBatches.isEmpty {
             Text("No CSV imports yet.")
               .font(.callout)
               .foregroundStyle(.secondary)
@@ -217,6 +217,32 @@ struct RulesAndImportsView: View {
                 Spacer()
                 Button("Undo Import", role: .destructive) {
                   state.undoImportBatch(id: batch.id)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+              }
+              .padding(.vertical, 3)
+            }
+            ForEach(state.amazonBatches) { batch in
+              HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                  HStack(spacing: 6) {
+                    Text(batch.sourceFilename)
+                      .font(.callout.weight(.medium))
+                    Text("Amazon")
+                      .font(.caption2.weight(.medium))
+                      .padding(.horizontal, 6)
+                      .padding(.vertical, 1)
+                      .background(Capsule().fill(AppTheme.incomeColor.opacity(0.14)))
+                      .foregroundStyle(AppTheme.incomeColor)
+                  }
+                  Text("\(batch.insertedCount) inserted · \(batch.duplicateCount) dupes · \(batch.collapsedSummaryCount) summaries collapsed · \(batch.zeroAmountCount) $0 rows")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Undo Import", role: .destructive) {
+                  state.undoAmazonImportBatch(id: batch.id)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)

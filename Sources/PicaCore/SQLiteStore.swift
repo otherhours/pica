@@ -150,8 +150,41 @@ public final class SQLiteStore {
       set_category_id TEXT REFERENCES categories(id) ON DELETE SET NULL,
       set_kind TEXT
     );
+
+    CREATE TABLE IF NOT EXISTS amazon_import_batches (
+      id TEXT PRIMARY KEY,
+      source_filename TEXT NOT NULL,
+      file_sha256 TEXT NOT NULL,
+      imported_at TEXT NOT NULL,
+      total_rows INTEGER NOT NULL,
+      inserted_count INTEGER NOT NULL,
+      duplicate_count INTEGER NOT NULL,
+      collapsed_summary_count INTEGER NOT NULL,
+      zero_amount_count INTEGER NOT NULL,
+      skipped_count INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS amazon_items (
+      id TEXT PRIMARY KEY,
+      order_id TEXT NOT NULL,
+      line_number INTEGER,
+      purchased_date TEXT NOT NULL,
+      raw_date TEXT NOT NULL,
+      amount_cents INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      quantity INTEGER,
+      place TEXT,
+      is_summary INTEGER NOT NULL DEFAULT 0,
+      is_hidden INTEGER NOT NULL DEFAULT 0,
+      import_batch_id TEXT NOT NULL REFERENCES amazon_import_batches(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_amazon_purchased_date ON amazon_items(purchased_date DESC);
+    CREATE INDEX IF NOT EXISTS idx_amazon_order_id ON amazon_items(order_id);
+    CREATE INDEX IF NOT EXISTS idx_amazon_place ON amazon_items(place);
+    CREATE INDEX IF NOT EXISTS idx_amazon_batch ON amazon_items(import_batch_id);
     """)
-    try run("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', '1');")
+    try run("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', '2');")
   }
 
   private func seedDefaultCategoriesIfEmpty() throws {
@@ -670,10 +703,189 @@ public final class SQLiteStore {
     return rules.count
   }
 
+  // MARK: - Amazon Order History
+
+  public func fetchAmazonImportBatches() throws -> [AmazonImportBatch] {
+    let stmt = try prepare("""
+      SELECT id, source_filename, file_sha256, imported_at, total_rows, inserted_count,
+             duplicate_count, collapsed_summary_count, zero_amount_count, skipped_count
+      FROM amazon_import_batches ORDER BY imported_at DESC;
+    """)
+    defer { sqlite3_finalize(stmt) }
+    var items: [AmazonImportBatch] = []
+    while sqlite3_step(stmt) == SQLITE_ROW {
+      items.append(AmazonImportBatch(
+        id: colText(stmt, 0) ?? "",
+        sourceFilename: colText(stmt, 1) ?? "",
+        fileSha256: colText(stmt, 2) ?? "",
+        importedAt: colText(stmt, 3) ?? "",
+        totalRows: Int(colInt64(stmt, 4) ?? 0),
+        insertedCount: Int(colInt64(stmt, 5) ?? 0),
+        duplicateCount: Int(colInt64(stmt, 6) ?? 0),
+        collapsedSummaryCount: Int(colInt64(stmt, 7) ?? 0),
+        zeroAmountCount: Int(colInt64(stmt, 8) ?? 0),
+        skippedCount: Int(colInt64(stmt, 9) ?? 0)
+      ))
+    }
+    return items
+  }
+
+  public func hasImportedAmazonBatch(fileSha256: String) throws -> AmazonImportBatch? {
+    try fetchAmazonImportBatches().first { $0.fileSha256 == fileSha256 }
+  }
+
+  public func fetchAmazonItems() throws -> [AmazonItem] {
+    let stmt = try prepare("""
+      SELECT id, order_id, line_number, purchased_date, raw_date, amount_cents,
+             title, quantity, place, is_summary, is_hidden, import_batch_id
+      FROM amazon_items
+      ORDER BY purchased_date DESC, order_id DESC, COALESCE(line_number, 0) ASC;
+    """)
+    defer { sqlite3_finalize(stmt) }
+    var items: [AmazonItem] = []
+    while sqlite3_step(stmt) == SQLITE_ROW {
+      items.append(AmazonItem(
+        id: colText(stmt, 0) ?? "",
+        orderId: colText(stmt, 1) ?? "",
+        lineNumber: colInt64(stmt, 2).map { Int($0) },
+        purchasedDate: colText(stmt, 3) ?? "",
+        rawDate: colText(stmt, 4) ?? "",
+        amountCents: colInt64(stmt, 5) ?? 0,
+        title: colText(stmt, 6) ?? "",
+        quantity: colInt64(stmt, 7).map { Int($0) },
+        place: colText(stmt, 8),
+        isSummary: (colInt64(stmt, 9) ?? 0) != 0,
+        isHidden: (colInt64(stmt, 10) ?? 0) != 0,
+        importBatchId: colText(stmt, 11) ?? ""
+      ))
+    }
+    return items
+  }
+
+  public func commitAmazonImport(
+    batch: AmazonImportBatch,
+    items: [AmazonItem],
+    itemizedOrderIds: Set<String>
+  ) throws -> (batch: AmazonImportBatch, removedSummaryCount: Int) {
+    try inTransaction {
+      // Create batch record first (foreign key target for amazon_items).
+      try run("""
+        INSERT INTO amazon_import_batches (
+          id, source_filename, file_sha256, imported_at, total_rows, inserted_count,
+          duplicate_count, collapsed_summary_count, zero_amount_count, skipped_count
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+      """) { stmt in
+        bindText(stmt, 1, batch.id)
+        bindText(stmt, 2, batch.sourceFilename)
+        bindText(stmt, 3, batch.fileSha256)
+        bindText(stmt, 4, batch.importedAt)
+        sqlite3_bind_int64(stmt, 5, Int64(batch.totalRows))
+        sqlite3_bind_int64(stmt, 6, 0)
+        sqlite3_bind_int64(stmt, 7, 0)
+        sqlite3_bind_int64(stmt, 8, Int64(batch.collapsedSummaryCount))
+        sqlite3_bind_int64(stmt, 9, Int64(batch.zeroAmountCount))
+        sqlite3_bind_int64(stmt, 10, Int64(batch.skippedCount))
+      }
+
+      // If a newer export supplies itemized rows for a previously summary-only order, replace the old summary row.
+      var removedSummaries = 0
+      for orderId in itemizedOrderIds {
+        let stmt = try prepare("DELETE FROM amazon_items WHERE order_id = ? AND is_summary = 1;")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, orderId)
+        let rc = sqlite3_step(stmt)
+        guard rc == SQLITE_DONE else {
+          throw StorageError.stepFailed(currentError())
+        }
+        removedSummaries += Int(sqlite3_changes(db))
+      }
+
+      // Skip inserting summary-only rows if itemized rows already exist in the DB for that order.
+      let existingItemizedOrders = try fetchItemizedAmazonOrderIds()
+
+      var inserted = 0
+      var duplicates = 0
+      for item in items {
+        if item.isSummary && existingItemizedOrders.contains(item.orderId) {
+          removedSummaries += 1
+          continue
+        }
+        let stmt = try prepare("""
+          INSERT OR IGNORE INTO amazon_items (
+            id, order_id, line_number, purchased_date, raw_date, amount_cents,
+            title, quantity, place, is_summary, is_hidden, import_batch_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """)
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, item.id)
+        bindText(stmt, 2, item.orderId)
+        bindInt64(stmt, 3, item.lineNumber.map { Int64($0) })
+        bindText(stmt, 4, item.purchasedDate)
+        bindText(stmt, 5, item.rawDate)
+        sqlite3_bind_int64(stmt, 6, item.amountCents)
+        bindText(stmt, 7, item.title)
+        bindInt64(stmt, 8, item.quantity.map { Int64($0) })
+        bindText(stmt, 9, item.place)
+        sqlite3_bind_int64(stmt, 10, item.isSummary ? 1 : 0)
+        sqlite3_bind_int64(stmt, 11, item.isHidden ? 1 : 0)
+        bindText(stmt, 12, item.importBatchId)
+
+        let rc = sqlite3_step(stmt)
+        guard rc == SQLITE_DONE else {
+          throw StorageError.stepFailed(currentError())
+        }
+        let changed = Int(sqlite3_changes(db))
+        if changed > 0 {
+          inserted += changed
+        } else {
+          duplicates += 1
+        }
+      }
+
+      var finalBatch = batch
+      finalBatch.insertedCount = inserted
+      finalBatch.duplicateCount = duplicates
+      finalBatch.collapsedSummaryCount = batch.collapsedSummaryCount + removedSummaries
+
+      try run("""
+        UPDATE amazon_import_batches
+        SET inserted_count = ?, duplicate_count = ?, collapsed_summary_count = ?
+        WHERE id = ?;
+      """) { stmt in
+        sqlite3_bind_int64(stmt, 1, Int64(finalBatch.insertedCount))
+        sqlite3_bind_int64(stmt, 2, Int64(finalBatch.duplicateCount))
+        sqlite3_bind_int64(stmt, 3, Int64(finalBatch.collapsedSummaryCount))
+        bindText(stmt, 4, finalBatch.id)
+      }
+
+      return (finalBatch, removedSummaries)
+    }
+  }
+
+  private func fetchItemizedAmazonOrderIds() throws -> Set<String> {
+    let stmt = try prepare("SELECT DISTINCT order_id FROM amazon_items WHERE is_summary = 0;")
+    defer { sqlite3_finalize(stmt) }
+    var ids = Set<String>()
+    while sqlite3_step(stmt) == SQLITE_ROW {
+      if let id = colText(stmt, 0) {
+        ids.insert(id)
+      }
+    }
+    return ids
+  }
+
+  public func deleteAmazonImportBatch(id: String) throws {
+    try run("DELETE FROM amazon_import_batches WHERE id = ?;") { stmt in
+      bindText(stmt, 1, id)
+    }
+  }
+
   // MARK: - Maintenance
 
   public func wipeAllData() throws {
     try inTransaction {
+      try exec("DELETE FROM amazon_items;")
+      try exec("DELETE FROM amazon_import_batches;")
       try exec("DELETE FROM transactions;")
       try exec("DELETE FROM import_batches;")
       try exec("DELETE FROM accounts;")
