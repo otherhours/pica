@@ -149,8 +149,6 @@ public enum CSVParser {
       ? nil
       : findHeader(matching: ["amount", "amt", "total", "value"])
 
-    let catCol = findHeader(matching: ["category", "type"])
-
     // Sample dates for format detection
     var dateSamples: [String] = []
     if let idx = headers.firstIndex(of: dateCol) {
@@ -200,7 +198,6 @@ public enum CSVParser {
       amountColumn: amountCol,
       debitColumn: (debitCol != nil && creditCol != nil) ? debitCol : nil,
       creditColumn: (debitCol != nil && creditCol != nil) ? creditCol : nil,
-      categoryHintColumn: catCol,
       signConvention: convention,
       skipRows: 0
     )

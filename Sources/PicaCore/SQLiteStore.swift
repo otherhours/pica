@@ -57,7 +57,6 @@ public final class SQLiteStore {
       try exec("PRAGMA journal_mode = WAL;")
     }
     try migrate()
-    try seedDefaultCategoriesIfEmpty()
   }
 
   deinit {
@@ -73,15 +72,6 @@ public final class SQLiteStore {
       value TEXT NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS categories (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      grp TEXT NOT NULL,
-      color_hex TEXT NOT NULL,
-      monthly_budget_cents INTEGER,
-      is_system INTEGER NOT NULL DEFAULT 0
-    );
-
     CREATE TABLE IF NOT EXISTS bank_profiles (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -92,7 +82,6 @@ public final class SQLiteStore {
       amount_column TEXT,
       debit_column TEXT,
       credit_column TEXT,
-      category_hint_column TEXT,
       sign_convention TEXT NOT NULL,
       skip_rows INTEGER NOT NULL DEFAULT 0
     );
@@ -126,7 +115,6 @@ public final class SQLiteStore {
       amount_cents INTEGER NOT NULL,
       raw_description TEXT NOT NULL,
       clean_merchant TEXT NOT NULL,
-      category_id TEXT REFERENCES categories(id) ON DELETE SET NULL,
       kind TEXT NOT NULL,
       transfer_pair_id TEXT,
       dedupe_key TEXT NOT NULL UNIQUE,
@@ -137,7 +125,6 @@ public final class SQLiteStore {
     CREATE INDEX IF NOT EXISTS idx_tx_posted_date ON transactions(posted_date DESC);
     CREATE INDEX IF NOT EXISTS idx_tx_account ON transactions(account_id);
     CREATE INDEX IF NOT EXISTS idx_tx_batch ON transactions(import_batch_id);
-    CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(category_id);
 
     CREATE TABLE IF NOT EXISTS rules (
       id TEXT PRIMARY KEY,
@@ -147,7 +134,6 @@ public final class SQLiteStore {
       account_filter TEXT,
       amount_sign_filter TEXT,
       set_merchant TEXT,
-      set_category_id TEXT REFERENCES categories(id) ON DELETE SET NULL,
       set_kind TEXT
     );
 
@@ -200,16 +186,7 @@ public final class SQLiteStore {
     CREATE INDEX IF NOT EXISTS idx_snapshots_date ON account_snapshots(as_of_date ASC);
     CREATE INDEX IF NOT EXISTS idx_snapshots_account ON account_snapshots(account_id);
     """)
-    try run("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', '3');")
-  }
-
-  private func seedDefaultCategoriesIfEmpty() throws {
-    let existing = try fetchCategories()
-    if existing.isEmpty {
-      for cat in DefaultCategories.all {
-        try upsertCategory(cat)
-      }
-    }
+    try run("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', '4');")
   }
 
   // MARK: - Low-level helpers
@@ -288,50 +265,12 @@ public final class SQLiteStore {
     return sqlite3_column_int64(stmt, col)
   }
 
-  // MARK: - Categories
-
-  public func fetchCategories() throws -> [Category] {
-    let stmt = try prepare("SELECT id, name, grp, color_hex, monthly_budget_cents, is_system FROM categories ORDER BY grp, name;")
-    defer { sqlite3_finalize(stmt) }
-    var items: [Category] = []
-    while sqlite3_step(stmt) == SQLITE_ROW {
-      items.append(Category(
-        id: colText(stmt, 0) ?? "",
-        name: colText(stmt, 1) ?? "",
-        group: CategoryGroup(rawValue: colText(stmt, 2) ?? "") ?? .discretionary,
-        colorHex: colText(stmt, 3) ?? "#8E8E93",
-        monthlyBudgetCents: colInt64(stmt, 4),
-        isSystem: (colInt64(stmt, 5) ?? 0) != 0
-      ))
-    }
-    return items
-  }
-
-  public func upsertCategory(_ category: Category) throws {
-    try run("""
-      INSERT INTO categories (id, name, grp, color_hex, monthly_budget_cents, is_system)
-      VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        name = excluded.name,
-        grp = excluded.grp,
-        color_hex = excluded.color_hex,
-        monthly_budget_cents = excluded.monthly_budget_cents;
-    """) { stmt in
-      bindText(stmt, 1, category.id)
-      bindText(stmt, 2, category.name)
-      bindText(stmt, 3, category.group.rawValue)
-      bindText(stmt, 4, category.colorHex)
-      bindInt64(stmt, 5, category.monthlyBudgetCents)
-      sqlite3_bind_int64(stmt, 6, category.isSystem ? 1 : 0)
-    }
-  }
-
   // MARK: - Bank Profiles
 
   public func fetchBankProfiles() throws -> [BankProfile] {
     let stmt = try prepare("""
       SELECT id, name, header_fingerprint, date_column, date_format, description_column,
-             amount_column, debit_column, credit_column, category_hint_column, sign_convention, skip_rows
+             amount_column, debit_column, credit_column, sign_convention, skip_rows
       FROM bank_profiles ORDER BY name;
     """)
     defer { sqlite3_finalize(stmt) }
@@ -347,9 +286,8 @@ public final class SQLiteStore {
         amountColumn: colText(stmt, 6),
         debitColumn: colText(stmt, 7),
         creditColumn: colText(stmt, 8),
-        categoryHintColumn: colText(stmt, 9),
-        signConvention: SignConvention(rawValue: colText(stmt, 10) ?? "") ?? .positiveIsInflow,
-        skipRows: Int(colInt64(stmt, 11) ?? 0)
+        signConvention: SignConvention(rawValue: colText(stmt, 9) ?? "") ?? .positiveIsInflow,
+        skipRows: Int(colInt64(stmt, 10) ?? 0)
       ))
     }
     return items
@@ -363,9 +301,9 @@ public final class SQLiteStore {
     try run("""
       INSERT INTO bank_profiles (
         id, name, header_fingerprint, date_column, date_format, description_column,
-        amount_column, debit_column, credit_column, category_hint_column, sign_convention, skip_rows
+        amount_column, debit_column, credit_column, sign_convention, skip_rows
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         name = excluded.name,
         header_fingerprint = excluded.header_fingerprint,
@@ -375,7 +313,6 @@ public final class SQLiteStore {
         amount_column = excluded.amount_column,
         debit_column = excluded.debit_column,
         credit_column = excluded.credit_column,
-        category_hint_column = excluded.category_hint_column,
         sign_convention = excluded.sign_convention,
         skip_rows = excluded.skip_rows;
     """) { stmt in
@@ -388,9 +325,8 @@ public final class SQLiteStore {
       bindText(stmt, 7, profile.amountColumn)
       bindText(stmt, 8, profile.debitColumn)
       bindText(stmt, 9, profile.creditColumn)
-      bindText(stmt, 10, profile.categoryHintColumn)
-      bindText(stmt, 11, profile.signConvention.rawValue)
-      sqlite3_bind_int64(stmt, 12, Int64(profile.skipRows))
+      bindText(stmt, 10, profile.signConvention.rawValue)
+      sqlite3_bind_int64(stmt, 11, Int64(profile.skipRows))
     }
   }
 
@@ -493,8 +429,8 @@ public final class SQLiteStore {
         let stmt = try prepare("""
           INSERT OR IGNORE INTO transactions (
             id, account_id, import_batch_id, posted_date, amount_cents, raw_description,
-            clean_merchant, category_id, kind, transfer_pair_id, dedupe_key, notes, is_reviewed
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            clean_merchant, kind, transfer_pair_id, dedupe_key, notes, is_reviewed
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """)
         defer { sqlite3_finalize(stmt) }
         bindText(stmt, 1, tx.id)
@@ -504,12 +440,11 @@ public final class SQLiteStore {
         sqlite3_bind_int64(stmt, 5, tx.amountCents)
         bindText(stmt, 6, tx.rawDescription)
         bindText(stmt, 7, tx.cleanMerchant)
-        bindText(stmt, 8, tx.categoryId)
-        bindText(stmt, 9, tx.kind.rawValue)
-        bindText(stmt, 10, tx.transferPairId)
-        bindText(stmt, 11, tx.dedupeKey)
-        bindText(stmt, 12, tx.notes)
-        sqlite3_bind_int64(stmt, 13, tx.isReviewed ? 1 : 0)
+        bindText(stmt, 8, tx.kind.rawValue)
+        bindText(stmt, 9, tx.transferPairId)
+        bindText(stmt, 10, tx.dedupeKey)
+        bindText(stmt, 11, tx.notes)
+        sqlite3_bind_int64(stmt, 12, tx.isReviewed ? 1 : 0)
 
         let rc = sqlite3_step(stmt)
         guard rc == SQLITE_DONE else {
@@ -542,7 +477,7 @@ public final class SQLiteStore {
   public func fetchTransactions() throws -> [Transaction] {
     let stmt = try prepare("""
       SELECT id, account_id, import_batch_id, posted_date, amount_cents, raw_description,
-             clean_merchant, category_id, kind, transfer_pair_id, dedupe_key, notes, is_reviewed
+             clean_merchant, kind, transfer_pair_id, dedupe_key, notes, is_reviewed
       FROM transactions
       ORDER BY posted_date DESC, raw_description ASC;
     """)
@@ -557,12 +492,11 @@ public final class SQLiteStore {
         amountCents: colInt64(stmt, 4) ?? 0,
         rawDescription: colText(stmt, 5) ?? "",
         cleanMerchant: colText(stmt, 6) ?? "",
-        categoryId: colText(stmt, 7),
-        kind: TransactionKind(rawValue: colText(stmt, 8) ?? "") ?? .expense,
-        transferPairId: colText(stmt, 9),
-        dedupeKey: colText(stmt, 10) ?? "",
-        notes: colText(stmt, 11),
-        isReviewed: (colInt64(stmt, 12) ?? 0) != 0
+        kind: TransactionKind(rawValue: colText(stmt, 7) ?? "") ?? .expense,
+        transferPairId: colText(stmt, 8),
+        dedupeKey: colText(stmt, 9) ?? "",
+        notes: colText(stmt, 10),
+        isReviewed: (colInt64(stmt, 11) ?? 0) != 0
       ))
     }
     return items
@@ -584,7 +518,6 @@ public final class SQLiteStore {
     try run("""
       UPDATE transactions SET
         clean_merchant = ?,
-        category_id = ?,
         kind = ?,
         transfer_pair_id = ?,
         notes = ?,
@@ -592,12 +525,11 @@ public final class SQLiteStore {
       WHERE id = ?;
     """) { stmt in
       bindText(stmt, 1, tx.cleanMerchant)
-      bindText(stmt, 2, tx.categoryId)
-      bindText(stmt, 3, tx.kind.rawValue)
-      bindText(stmt, 4, tx.transferPairId)
-      bindText(stmt, 5, tx.notes)
-      sqlite3_bind_int64(stmt, 6, tx.isReviewed ? 1 : 0)
-      bindText(stmt, 7, tx.id)
+      bindText(stmt, 2, tx.kind.rawValue)
+      bindText(stmt, 3, tx.transferPairId)
+      bindText(stmt, 4, tx.notes)
+      sqlite3_bind_int64(stmt, 5, tx.isReviewed ? 1 : 0)
+      bindText(stmt, 6, tx.id)
     }
   }
 
@@ -646,7 +578,7 @@ public final class SQLiteStore {
   public func fetchRules() throws -> [Rule] {
     let stmt = try prepare("""
       SELECT id, priority, match_type, pattern, account_filter, amount_sign_filter,
-             set_merchant, set_category_id, set_kind
+             set_merchant, set_kind
       FROM rules ORDER BY priority ASC, pattern ASC;
     """)
     defer { sqlite3_finalize(stmt) }
@@ -660,8 +592,7 @@ public final class SQLiteStore {
         accountFilter: colText(stmt, 4),
         amountSignFilter: colText(stmt, 5).flatMap { AmountSignFilter(rawValue: $0) },
         setMerchant: colText(stmt, 6),
-        setCategoryId: colText(stmt, 7),
-        setKind: colText(stmt, 8).flatMap { TransactionKind(rawValue: $0) }
+        setKind: colText(stmt, 7).flatMap { TransactionKind(rawValue: $0) }
       ))
     }
     return items
@@ -671,9 +602,9 @@ public final class SQLiteStore {
     try run("""
       INSERT INTO rules (
         id, priority, match_type, pattern, account_filter, amount_sign_filter,
-        set_merchant, set_category_id, set_kind
+        set_merchant, set_kind
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         priority = excluded.priority,
         match_type = excluded.match_type,
@@ -681,7 +612,6 @@ public final class SQLiteStore {
         account_filter = excluded.account_filter,
         amount_sign_filter = excluded.amount_sign_filter,
         set_merchant = excluded.set_merchant,
-        set_category_id = excluded.set_category_id,
         set_kind = excluded.set_kind;
     """) { stmt in
       bindText(stmt, 1, rule.id)
@@ -691,8 +621,7 @@ public final class SQLiteStore {
       bindText(stmt, 5, rule.accountFilter)
       bindText(stmt, 6, rule.amountSignFilter?.rawValue)
       bindText(stmt, 7, rule.setMerchant)
-      bindText(stmt, 8, rule.setCategoryId)
-      bindText(stmt, 9, rule.setKind?.rawValue)
+      bindText(stmt, 8, rule.setKind?.rawValue)
     }
   }
 
@@ -967,8 +896,6 @@ public final class SQLiteStore {
       try exec("DELETE FROM accounts;")
       try exec("DELETE FROM bank_profiles;")
       try exec("DELETE FROM rules;")
-      try exec("DELETE FROM categories;")
     }
-    try seedDefaultCategoriesIfEmpty()
   }
 }

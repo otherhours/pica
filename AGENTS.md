@@ -8,7 +8,7 @@ Pica is a local-only macOS 26+ (Apple Silicon) personal finance CSV visualizer b
 - `Sources/PicaCore/` — headless domain logic and persistence:
   - `Models.swift` — core types, `MoneyFormatter`, exact `Int64` cent parsing/formatting.
   - `CSVParser.swift` — RFC-4180 parser, delimiter detection, BOM/encoding fallback, SHA-256 helper, header fingerprinting, profile suggestion.
-  - `LedgerEngine.swift` — normalization, merchant cleaning, occurrence-indexed deduplication, rule application, transfer matching, recurring series detection, cash-flow and category aggregations.
+  - `LedgerEngine.swift` — normalization, merchant cleaning, occurrence-indexed deduplication, rule application, transfer matching, recurring series detection, cash-flow and merchant aggregations.
   - `AmazonHistory.swift` — auto-detection and parsing for legacy Amazon transaction-history exports and Amazon Privacy Central `Order History.csv` exports, order grouping, spend/place aggregations.
   - `SQLiteStore.swift` — direct `sqlite3` persistence (`~/Library/Application Support/Pica/ledger.sqlite` by default, `:memory:` when `url` is `nil`), JSON rule export/import, batch undo, wipe all data.
   - `SampleData.swift` — six months of fictional bank transactions for empty-state demos.

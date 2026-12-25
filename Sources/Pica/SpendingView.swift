@@ -4,24 +4,24 @@ import SwiftUI
 
 struct SpendingView: View {
   @Bindable var state: AppState
-  @State private var hoveredCategoryId: String?
+  @State private var hoveredMerchantId: String?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var totalSpent: Int64 {
-    state.categoryBreakdown.reduce(0) { $0 + $1.amountCents }
+    state.merchantBreakdown.reduce(0) { $0 + $1.amountCents }
   }
 
-  private var activeItem: CategorySpend? {
-    guard let hoveredCategoryId else { return nil }
-    return state.categoryBreakdown.first { $0.id == hoveredCategoryId }
+  private var activeItem: MerchantSpend? {
+    guard let hoveredMerchantId else { return nil }
+    return state.merchantBreakdown.first { $0.id == hoveredMerchantId }
   }
 
   private var totalTxCount: Int {
-    state.categoryBreakdown.reduce(0) { $0 + $1.transactionCount }
+    state.merchantBreakdown.reduce(0) { $0 + $1.transactionCount }
   }
 
-  private var maxCategoryAmount: Int64 {
-    state.categoryBreakdown.map(\.amountCents).max() ?? 1
+  private var maxMerchantAmount: Int64 {
+    state.merchantBreakdown.map(\.amountCents).max() ?? 1
   }
 
   var body: some View {
@@ -31,7 +31,7 @@ struct SpendingView: View {
         secondaryGlow: AppTheme.expenseColor,
         glowX: 0.30
       )
-      .animation(editorialMotion(.easeOut(duration: 0.25), reduceMotion: reduceMotion), value: hoveredCategoryId)
+      .animation(editorialMotion(.easeOut(duration: 0.25), reduceMotion: reduceMotion), value: hoveredMerchantId)
 
       ScrollView {
         VStack(alignment: .leading, spacing: 28) {
@@ -46,7 +46,7 @@ struct SpendingView: View {
               )
               if let active = activeItem {
                 let textTint = EditorialPalette.accessibleText(for: active.colorHex)
-                Text("\(active.displayName) · \(String(format: "%.1f", active.share * 100))%")
+                Text("\(active.merchant) · \(String(format: "%.1f", active.share * 100))%")
                   .font(EditorialType.body.weight(.semibold))
                   .foregroundStyle(textTint)
                   .padding(.horizontal, 11)
@@ -54,13 +54,13 @@ struct SpendingView: View {
                   .background(Capsule().fill(Color(hex: active.colorHex).opacity(0.18)))
               }
             }
-            .animation(editorialMotion(.easeOut(duration: 0.14), reduceMotion: reduceMotion), value: hoveredCategoryId)
+            .animation(editorialMotion(.easeOut(duration: 0.14), reduceMotion: reduceMotion), value: hoveredMerchantId)
 
             HStack(spacing: 14) {
               Text("\(totalTxCount.formatted()) expense\(totalTxCount == 1 ? "" : "s")")
                 .monospacedDigit()
               EditorialDot()
-              Text("\(state.categoryBreakdown.count) categories")
+              Text("\(state.merchantBreakdown.count) merchant group\(state.merchantBreakdown.count == 1 ? "" : "s")")
                 .monospacedDigit()
               EditorialDot()
               Text(state.selectedMonth.isEmpty ? "All imported months" : DateHelpers.monthLabel(state.selectedMonth))
@@ -69,7 +69,7 @@ struct SpendingView: View {
             .foregroundStyle(EditorialPalette.mutedText)
           }
 
-          if state.categoryBreakdown.isEmpty {
+          if state.merchantBreakdown.isEmpty {
             Text("No expenses recorded for this period.")
               .font(EditorialType.body)
               .foregroundStyle(EditorialPalette.mutedText)
@@ -81,13 +81,13 @@ struct SpendingView: View {
             ViewThatFits(in: .horizontal) {
               HStack(alignment: .top, spacing: 44) {
                 donutChart(size: 292)
-                categoryList
+                merchantList
                   .frame(minWidth: 420, maxWidth: .infinity, alignment: .topLeading)
               }
 
               VStack(alignment: .center, spacing: 28) {
                 donutChart(size: 256)
-                categoryList
+                merchantList
                   .frame(maxWidth: .infinity, alignment: .topLeading)
               }
             }
@@ -105,24 +105,24 @@ struct SpendingView: View {
 
   private func donutChart(size: CGFloat) -> some View {
     ZStack {
-      Chart(state.categoryBreakdown) { item in
-        let isFocused = hoveredCategoryId == nil || hoveredCategoryId == item.id
+      Chart(state.merchantBreakdown) { item in
+        let isFocused = hoveredMerchantId == nil || hoveredMerchantId == item.id
         SectorMark(
           angle: .value("Amount", Double(item.amountCents) / 100.0),
           innerRadius: .ratio(0.68),
-          outerRadius: .ratio(hoveredCategoryId == item.id ? 1.0 : 0.94),
+          outerRadius: .ratio(hoveredMerchantId == item.id ? 1.0 : 0.94),
           angularInset: 2.0
         )
         .cornerRadius(6)
         .foregroundStyle(Color(hex: item.colorHex))
         .opacity(isFocused ? 0.96 : 0.24)
       }
-      .animation(editorialMotion(.spring(duration: 0.24, bounce: 0.15), reduceMotion: reduceMotion), value: hoveredCategoryId)
+      .animation(editorialMotion(.spring(duration: 0.24, bounce: 0.15), reduceMotion: reduceMotion), value: hoveredMerchantId)
       .frame(width: size, height: size)
-      .accessibilityLabel("Spending mix by category donut chart")
+      .accessibilityLabel("Spending mix by merchant donut chart")
 
       VStack(spacing: 4) {
-        Text(activeItem?.displayName ?? "Total Spent")
+        Text(activeItem?.merchant ?? "Total Spent")
           .font(EditorialType.meta.weight(.medium))
           .foregroundStyle(EditorialPalette.mutedText)
           .lineLimit(1)
@@ -145,35 +145,38 @@ struct SpendingView: View {
     .padding(.top, 6)
   }
 
-  private var categoryList: some View {
+  private var merchantList: some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack {
-        Text("By Category")
+        Text("Top Merchants")
           .font(EditorialType.sectionTitle)
         Spacer()
-        Text("Click to inspect in Ledger")
+        Text("Click a merchant to inspect in Ledger")
           .font(EditorialType.meta)
           .foregroundStyle(EditorialPalette.mutedText)
       }
       .padding(.bottom, 8)
 
-      ForEach(state.categoryBreakdown) { item in
-        let isHovered = hoveredCategoryId == item.id
+      ForEach(state.merchantBreakdown) { item in
+        let isHovered = hoveredMerchantId == item.id
+        let isGroupedOther = item.merchant == "Other Merchants"
         Button {
-          state.selectedCategoryFilter = item.category?.id ?? "__uncategorized__"
+          guard !isGroupedOther else { return }
+          state.searchQuery = item.merchant
           state.selectedSection = .ledger
         } label: {
           VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 12) {
               EditorialIconTile(
-                symbol: EditorialGlyphs.forCategory(item.displayName),
+                symbol: EditorialGlyphs.forMerchant(item.merchant),
                 tint: EditorialPalette.accessibleText(for: item.colorHex),
                 size: 34
               )
               VStack(alignment: .leading, spacing: 2) {
-                Text(item.displayName)
+                Text(item.merchant)
                   .font(EditorialType.rowTitle.weight(isHovered ? .semibold : .medium))
                   .foregroundStyle(.primary)
+                  .lineLimit(1)
                 Text("\(item.transactionCount.formatted()) transaction\(item.transactionCount == 1 ? "" : "s")")
                   .font(EditorialType.meta)
                   .foregroundStyle(EditorialPalette.mutedText)
@@ -196,8 +199,8 @@ struct SpendingView: View {
                 Capsule().fill(EditorialPalette.hairline)
                 Capsule()
                   .fill(Color(hex: item.colorHex))
-                  .opacity(hoveredCategoryId == nil || isHovered ? 0.92 : 0.30)
-                  .frame(width: max(5, geo.size.width * (Double(item.amountCents) / Double(max(1, maxCategoryAmount)))))
+                  .opacity(hoveredMerchantId == nil || isHovered ? 0.92 : 0.30)
+                  .frame(width: max(5, geo.size.width * (Double(item.amountCents) / Double(max(1, maxMerchantAmount)))))
               }
             }
             .frame(height: 4)
@@ -214,10 +217,10 @@ struct SpendingView: View {
         .buttonStyle(.plain)
         .onHover { hovering in
           withAnimation(editorialMotion(.easeOut(duration: 0.14), reduceMotion: reduceMotion)) {
-            hoveredCategoryId = hovering ? item.id : (hoveredCategoryId == item.id ? nil : hoveredCategoryId)
+            hoveredMerchantId = hovering ? item.id : (hoveredMerchantId == item.id ? nil : hoveredMerchantId)
           }
         }
-        .accessibilityHint("Filters Ledger to \(item.displayName)")
+        .accessibilityHint(isGroupedOther ? "Grouped tail of smaller merchants" : "Filters Ledger to \(item.merchant)")
       }
     }
   }

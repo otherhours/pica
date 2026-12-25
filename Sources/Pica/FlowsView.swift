@@ -110,7 +110,7 @@ struct FlowsView: View {
       HStack {
         Text("Money Flow")
           .font(EditorialType.sectionTitle)
-        Text("Works automatically from accounts — categories enrich it further")
+        Text("Grouped automatically by account — no manual tagging")
           .font(EditorialType.meta)
           .foregroundStyle(EditorialPalette.mutedText)
         Spacer()

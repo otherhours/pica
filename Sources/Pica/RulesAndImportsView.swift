@@ -6,7 +6,7 @@ struct RulesAndImportsView: View {
 
   @State private var newPattern = ""
   @State private var newMerchant = ""
-  @State private var newCategoryId = "cat-groceries"
+  @State private var newKind: TransactionKind? = nil
   @State private var newMatchType: RuleMatchType = .contains
 
   @State private var newAccountName = ""
@@ -163,7 +163,7 @@ struct RulesAndImportsView: View {
             .frame(minWidth: 190)
           pillTextField("Clean merchant (optional)", text: $newMerchant)
             .frame(minWidth: 180)
-          ruleCategoryMenu
+          ruleKindMenu
           addRuleButton
         }
 
@@ -174,14 +174,14 @@ struct RulesAndImportsView: View {
           }
           HStack(spacing: 9) {
             pillTextField("Clean merchant (optional)", text: $newMerchant)
-            ruleCategoryMenu
+            ruleKindMenu
             addRuleButton
           }
         }
       }
 
       if state.rules.isEmpty {
-        Text("No rules yet. Categorize items in Triage or add a rule above.")
+        Text("No rules yet. Add a rule above to clean up merchant names or mark transactions as transfers or ignored.")
           .font(EditorialType.body)
           .foregroundStyle(EditorialPalette.mutedText)
           .padding(.vertical, 8)
@@ -209,16 +209,13 @@ struct RulesAndImportsView: View {
                 .font(EditorialType.rowTitle)
                 .foregroundStyle(.primary)
 
-              if let catId = rule.setCategoryId, let cat = state.categoryMap[catId] {
-                HStack(spacing: 6) {
-                  Circle().fill(Color(hex: cat.colorHex)).frame(width: 6.5, height: 6.5).accessibilityHidden(true)
-                  Text(cat.name)
-                }
-                .font(EditorialType.badge)
-                .foregroundStyle(EditorialPalette.accessibleText(for: cat.colorHex))
-                .padding(.horizontal, 9)
-                .padding(.vertical, 3)
-                .background(Capsule().fill(Color(hex: cat.colorHex).opacity(0.14)))
+              if let kind = rule.setKind {
+                Text(kind.label)
+                  .font(EditorialType.badge)
+                  .foregroundStyle(kind == .income ? EditorialPalette.emeraldText : (kind == .transfer ? EditorialPalette.slateBright : EditorialPalette.mutedText))
+                  .padding(.horizontal, 9)
+                  .padding(.vertical, 3)
+                  .background(Capsule().fill(EditorialPalette.subtleFill))
               }
 
               Spacer()
@@ -262,15 +259,24 @@ struct RulesAndImportsView: View {
     }
   }
 
-  private var ruleCategoryMenu: some View {
-    EditorialMenuPill(label: state.categoryMap[newCategoryId]?.name ?? "Category") {
-      ForEach(state.categories) { cat in
+  private var ruleKindMenu: some View {
+    EditorialMenuPill(label: newKind?.label ?? "Any type") {
+      Button {
+        newKind = nil
+      } label: {
+        HStack {
+          Text("Any type")
+          if newKind == nil { Image(systemName: "checkmark") }
+        }
+      }
+      Divider()
+      ForEach(TransactionKind.allCases) { kind in
         Button {
-          newCategoryId = cat.id
+          newKind = kind
         } label: {
           HStack {
-            Text(cat.name)
-            if newCategoryId == cat.id { Image(systemName: "checkmark") }
+            Text(kind.label)
+            if newKind == kind { Image(systemName: "checkmark") }
           }
         }
       }
@@ -291,10 +297,11 @@ struct RulesAndImportsView: View {
         matchType: newMatchType,
         pattern: pattern,
         setMerchant: newMerchant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : newMerchant,
-        setCategoryId: newCategoryId
+        setKind: newKind
       ))
       newPattern = ""
       newMerchant = ""
+      newKind = nil
     }
   }
 

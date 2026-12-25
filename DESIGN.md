@@ -18,8 +18,6 @@ colors:
   elevated-light: "#ffffff"
   muted-dark: "#bdbdbd"
   muted-light: "#575757"
-  uncategorized-dark: "#9e9ea6"
-  uncategorized-light: "#6b6b73"
 typography:
   hero:
     fontFamily: "SF Pro Rounded, system-ui, sans-serif"
@@ -121,7 +119,7 @@ Hierarchy comes from monumental split-decimal typography, hairline rules (`0.75p
 Dynamic `NSColor(name:dynamicProvider:)` tokens live in `Sources/Pica/Theme.swift` (`EditorialPalette`) and adapt cleanly between dark ink and warm paper.
 
 ### Primary
-- **Terracotta Coin** (`#c85a32` base / `#e87d54` bright dark-mode highlight / `#9e4021` deep): Expense bars, Amazon spend series, active year/destination filters, partial-year `YTD` cues, triage badge, and the `pica •` coin dot.
+- **Terracotta Coin** (`#c85a32` base / `#e87d54` bright dark-mode highlight / `#9e4021` deep): Expense bars, Amazon spend series, active year/destination filters, partial-year `YTD` cues, and the `pica •` coin dot.
 
 ### Secondary
 - **Forest Emerald** (`#2d8a68` base / `#4dc294` bright dark-mode highlight / `#1f664c` deep): Income bars, net cash-flow surplus, refunds, saved-rule checkmarks, local-only status indicator, and primary import/commit pills.
@@ -132,12 +130,12 @@ Dynamic `NSColor(name:dynamicProvider:)` tokens live in `Sources/Pica/Theme.swif
 ### Neutral
 - **Velvety Ink / Archival Paper** (`#111312` dark / `#f6f5f1` light): Main window canvas base.
 - **Quiet Sidebar** (`#0e0f0f` dark / `#eeece8` light): Slightly recessed navigation rail.
-- **Elevated Surface** (`#1d201f` dark / `#ffffff` light): Focused review card (`Triage`), popovers, sliding tab thumb, toast pill, and sheet previews.
+- **Elevated Surface** (`#1d201f` dark / `#ffffff` light): Popovers, sliding tab thumb, toast pill, and sheet previews.
 - **Muted Ink** (`#bdbdbd` dark / `#575757` light): Secondary labels, timestamps, axis ticks, and inactive controls (high readability in both themes).
 - **Hairline Rule** (`9%` white in dark / `9%` black in light, `0.75pt`): Separates sections, rows, and month chapters without visual noise.
 
 ### Named Rules
-**The Contrast-Safe Tint Rule.** Never render raw `category.colorHex` strings directly as foreground text on dark `#111312` or light `#F6F5F1`. Pass every category color used for text or icons through `EditorialPalette.accessibleText(for:)`, which lifts dark hues (`brightness >= 0.80`) in dark mode and deepens bright hues (`brightness <= 0.46`) in light mode.
+**The Contrast-Safe Tint Rule.** Never render raw hex strings directly as foreground text on dark `#111312` or light `#F6F5F1`. Pass every dynamic accent color used for text or icons through `EditorialPalette.accessibleText(for:)`, which lifts dark hues (`brightness >= 0.80`) in dark mode and deepens bright hues (`brightness <= 0.46`) in light mode.
 
 ## Typography
 
@@ -150,7 +148,7 @@ Dynamic `NSColor(name:dynamicProvider:)` tokens live in `Sources/Pica/Theme.swif
 ### Hierarchy
 - **Hero Money** (`52pt` rounded semibold, `-1.8pt` tracking; fraction `28pt` medium at `72%` opacity): Primary cash flow, spending, recurring run-rate, and Amazon totals.
 - **Wordmark** (`22pt` rounded black, `-0.5pt` tracking + `5.5pt` terracotta dot): Sidebar brand header only.
-- **Section Title** (`16.5pt` semibold): `Monthly Cash Flow`, `Top Categories`, `Merchant Rules`, `Accounts`, `Import History`, `Shipping Destinations`.
+- **Section Title** (`16.5pt` semibold): `Monthly Cash Flow`, `Top Merchants`, `Merchant Rules`, `Accounts`, `Import History`, `Shipping Destinations`.
 - **Row Title** (`14.5pt` medium): Ledger merchants, Amazon item titles, recurring series, accounts, import filenames.
 - **Body** (`13.5pt` regular): Descriptions, search input, rule inputs, expanded drawer titles, empty states.
 - **Control** (`12.5pt` semibold/medium): `EditorialActionPill`, `EditorialMenuPill`, `EditorialSlidingTabs`, `EditorialSortPill`.
@@ -164,7 +162,7 @@ Dynamic `NSColor(name:dynamicProvider:)` tokens live in `Sources/Pica/Theme.swif
 ## Layout
 
 - **Shell:** `.windowStyle(.hiddenTitleBar)` with a custom collapsible, drag-resizable sidebar (`190–280pt`, default `214pt`, toggled via button or `⌃⌘S`) and a minimal integrated top bar (`Account`, `Month`, shortcuts `⌘/`, privacy `⌘P`, `Import` `⌘I`).
-- **Reading measure:** Open scrollable content centered at `maxWidth: 1120pt` (`940–1000pt` on focused single-column views like `Triage`, `Recurring`, and `Rules & Imports`), with `36pt` horizontal padding.
+- **Reading measure:** Open scrollable content centered at `maxWidth: 1120pt` (`940–1000pt` on focused single-column views like `Transfers`, `Recurring`, and `Rules & Imports`), with `36pt` horizontal padding.
 - **Section rhythm:** `26–32pt` vertical spacing between major hairline-separated bands; `10–12pt` internal vertical padding on tactile rows.
 - **Adaptivity (`960×620` min / `1200×780` default):** `ViewThatFits` stacks `SpendingView` (donut over list), `AmazonView` hero controls, and `RulesAndImportsView` rule builder cleanly when detail width narrows. Import sheets stay `<= 590pt` tall to fit minimum laptop heights.
 - **Sticky chapters:** `AmazonView` and `LedgerView` pin `EditorialMonthHeader` rows (`pinnedViews: [.sectionHeaders]`) during `Date`-sorted scrolling.
@@ -178,7 +176,7 @@ Only transient overlays carry soft elevation: the sliding tab thumb (`radius: 4,
 ## Shapes
 
 - **Pills (`9999pt` capsule):** All interactive controls — `EditorialActionPill`, `EditorialMenuPill`, `EditorialSlidingTabs`, `EditorialSearchField`, `EditorialFilterChip`, status badges, and toast.
-- **Cards & Drawers (`12–16pt` continuous):** `16pt` for the focused `Triage` card and import preview tables; `12pt` for expanded inline row drawers and hover states.
+- **Cards & Drawers (`12–16pt` continuous):** `16pt` for import preview tables and flow containers; `12pt` for expanded inline row drawers and hover states.
 - **Icon Tiles (`30%` of size, continuous):** Soft `12%`-tinted rounded squares (`30–40pt`) wrapping SF Symbols.
 - **Bars (`6pt` top corners, `1pt` bottom corners):** Sculptural top-rounded `UnevenRoundedRectangle` bar marks sitting straight on the open baseline.
 
@@ -203,7 +201,7 @@ Only transient overlays carry soft elevation: the sliding tab thumb (`radius: 4,
 
 ### Don't:
 - **Don't** bring back stock `Table`, `Form(.grouped)`, `.menuStyle(.borderlessButton)` pills, or boxed 4-card KPI grids.
-- **Don't** use raw `category.colorHex` as foreground text without `EditorialPalette.accessibleText(for:)`.
+- **Don't** use raw hex colors as foreground text without `EditorialPalette.accessibleText(for:)`.
 - **Don't** add a second competing bird icon beside `pica •` in the sidebar.
 - **Don't** drop text below `12pt` or animate state transitions without checking `accessibilityReduceMotion`.
 - **Don't** silently skip zero-spend years or label partial current-year totals without `YTD`.

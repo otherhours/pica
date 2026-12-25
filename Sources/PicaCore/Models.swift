@@ -54,23 +54,6 @@ public enum TransactionKind: String, Codable, CaseIterable, Identifiable, Sendab
   }
 }
 
-public enum CategoryGroup: String, Codable, CaseIterable, Identifiable, Sendable {
-  case essentials
-  case discretionary
-  case income
-  case savings
-
-  public var id: String { rawValue }
-
-  public var label: String {
-    switch self {
-    case .essentials: return "Essentials"
-    case .discretionary: return "Discretionary"
-    case .income: return "Income"
-    case .savings: return "Savings"
-    }
-  }
-}
 
 public enum RuleMatchType: String, Codable, CaseIterable, Identifiable, Sendable {
   case contains
@@ -140,7 +123,6 @@ public struct BankProfile: Identifiable, Codable, Equatable, Sendable {
   public var amountColumn: String?
   public var debitColumn: String?
   public var creditColumn: String?
-  public var categoryHintColumn: String?
   public var signConvention: SignConvention
   public var skipRows: Int
 
@@ -154,7 +136,6 @@ public struct BankProfile: Identifiable, Codable, Equatable, Sendable {
     amountColumn: String? = nil,
     debitColumn: String? = nil,
     creditColumn: String? = nil,
-    categoryHintColumn: String? = nil,
     signConvention: SignConvention = .positiveIsInflow,
     skipRows: Int = 0
   ) {
@@ -167,7 +148,6 @@ public struct BankProfile: Identifiable, Codable, Equatable, Sendable {
     self.amountColumn = amountColumn
     self.debitColumn = debitColumn
     self.creditColumn = creditColumn
-    self.categoryHintColumn = categoryHintColumn
     self.signConvention = signConvention
     self.skipRows = skipRows
   }
@@ -216,7 +196,6 @@ public struct Transaction: Identifiable, Codable, Equatable, Sendable {
   public var rawDescription: String
   /// Rule-derived or user-cleaned merchant display name.
   public var cleanMerchant: String
-  public var categoryId: String?
   public var kind: TransactionKind
   public var transferPairId: String?
   public var dedupeKey: String
@@ -231,7 +210,6 @@ public struct Transaction: Identifiable, Codable, Equatable, Sendable {
     amountCents: Int64,
     rawDescription: String,
     cleanMerchant: String,
-    categoryId: String? = nil,
     kind: TransactionKind,
     transferPairId: String? = nil,
     dedupeKey: String,
@@ -245,7 +223,6 @@ public struct Transaction: Identifiable, Codable, Equatable, Sendable {
     self.amountCents = amountCents
     self.rawDescription = rawDescription
     self.cleanMerchant = cleanMerchant
-    self.categoryId = categoryId
     self.kind = kind
     self.transferPairId = transferPairId
     self.dedupeKey = dedupeKey
@@ -258,31 +235,6 @@ public struct Transaction: Identifiable, Codable, Equatable, Sendable {
   }
 }
 
-public struct Category: Identifiable, Codable, Equatable, Sendable {
-  public var id: String
-  public var name: String
-  public var group: CategoryGroup
-  public var colorHex: String
-  public var monthlyBudgetCents: Int64?
-  public var isSystem: Bool
-
-  public init(
-    id: String = UUID().uuidString,
-    name: String,
-    group: CategoryGroup,
-    colorHex: String,
-    monthlyBudgetCents: Int64? = nil,
-    isSystem: Bool = false
-  ) {
-    self.id = id
-    self.name = name
-    self.group = group
-    self.colorHex = colorHex
-    self.monthlyBudgetCents = monthlyBudgetCents
-    self.isSystem = isSystem
-  }
-}
-
 public struct Rule: Identifiable, Codable, Equatable, Sendable {
   public var id: String
   public var priority: Int
@@ -291,7 +243,6 @@ public struct Rule: Identifiable, Codable, Equatable, Sendable {
   public var accountFilter: String?
   public var amountSignFilter: AmountSignFilter?
   public var setMerchant: String?
-  public var setCategoryId: String?
   public var setKind: TransactionKind?
 
   public init(
@@ -302,7 +253,6 @@ public struct Rule: Identifiable, Codable, Equatable, Sendable {
     accountFilter: String? = nil,
     amountSignFilter: AmountSignFilter? = nil,
     setMerchant: String? = nil,
-    setCategoryId: String? = nil,
     setKind: TransactionKind? = nil
   ) {
     self.id = id
@@ -312,7 +262,6 @@ public struct Rule: Identifiable, Codable, Equatable, Sendable {
     self.accountFilter = accountFilter
     self.amountSignFilter = amountSignFilter
     self.setMerchant = setMerchant
-    self.setCategoryId = setCategoryId
     self.setKind = setKind
   }
 }
@@ -353,7 +302,6 @@ public struct RecurringSeries: Identifiable, Equatable, Sendable {
   public var occurrences: Int
   public var lastDate: String
   public var nextExpectedDate: String
-  public var categoryId: String?
 
   public var estimatedMonthlyCents: Int64 {
     Int64((Double(abs(averageAmountCents)) * cadence.monthlyFactor).rounded())
@@ -376,15 +324,27 @@ public struct MonthlyCashFlowPoint: Identifiable, Equatable, Sendable {
   public var netCents: Int64 { incomeCents - expenseCents }
 }
 
-public struct CategorySpend: Identifiable, Equatable, Sendable {
-  public var id: String { category?.id ?? "__uncategorized__" }
-  public var category: Category?
+public struct MerchantSpend: Identifiable, Equatable, Sendable {
+  public var id: String { merchant.lowercased() }
+  public var merchant: String
   public var amountCents: Int64
   public var transactionCount: Int
   public var share: Double
+  public var colorHex: String
 
-  public var displayName: String { category?.name ?? "Uncategorized" }
-  public var colorHex: String { category?.colorHex ?? "#8E8E93" }
+  public init(
+    merchant: String,
+    amountCents: Int64,
+    transactionCount: Int,
+    share: Double,
+    colorHex: String
+  ) {
+    self.merchant = merchant
+    self.amountCents = amountCents
+    self.transactionCount = transactionCount
+    self.share = share
+    self.colorHex = colorHex
+  }
 }
 
 public struct ImportPreviewResult: Equatable, Sendable {
@@ -406,24 +366,6 @@ public struct ImportOutcome: Equatable, Sendable {
   public var skippedCount: Int
 }
 
-public enum DefaultCategories {
-  public static let all: [Category] = [
-    Category(id: "cat-housing", name: "Housing", group: .essentials, colorHex: "#4F6D7A", isSystem: true),
-    Category(id: "cat-groceries", name: "Groceries", group: .essentials, colorHex: "#3A7D5C", isSystem: true),
-    Category(id: "cat-utilities", name: "Utilities & Internet", group: .essentials, colorHex: "#5B8FA8", isSystem: true),
-    Category(id: "cat-transport", name: "Transport & Gas", group: .essentials, colorHex: "#7A6F9B", isSystem: true),
-    Category(id: "cat-health", name: "Health & Medical", group: .essentials, colorHex: "#C06C84", isSystem: true),
-    Category(id: "cat-dining", name: "Dining & Coffee", group: .discretionary, colorHex: "#D97736", isSystem: true),
-    Category(id: "cat-shopping", name: "Shopping", group: .discretionary, colorHex: "#C85A32", isSystem: true),
-    Category(id: "cat-subscriptions", name: "Subscriptions", group: .discretionary, colorHex: "#6D597A", isSystem: true),
-    Category(id: "cat-entertainment", name: "Entertainment", group: .discretionary, colorHex: "#E09F3E", isSystem: true),
-    Category(id: "cat-travel", name: "Travel", group: .discretionary, colorHex: "#2A9D8F", isSystem: true),
-    Category(id: "cat-fees", name: "Fees & Interest", group: .discretionary, colorHex: "#B54848", isSystem: true),
-    Category(id: "cat-income-salary", name: "Paycheck", group: .income, colorHex: "#2D8A68", isSystem: true),
-    Category(id: "cat-income-other", name: "Other Income", group: .income, colorHex: "#52B788", isSystem: true),
-    Category(id: "cat-savings", name: "Savings & Investing", group: .savings, colorHex: "#3D5A80", isSystem: true),
-  ]
-}
 
 public enum MoneyFormatter {
   private static let currencyFormatter: NumberFormatter = {

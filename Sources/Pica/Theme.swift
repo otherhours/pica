@@ -99,12 +99,6 @@ enum EditorialPalette {
       : NSColor(white: 0.34, alpha: 1.0)
   })
 
-  static let uncategorized = Color(nsColor: NSColor(name: nil) { appearance in
-    appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-      ? NSColor(srgbRed: 0.62, green: 0.62, blue: 0.65, alpha: 1.0)
-      : NSColor(srgbRed: 0.42, green: 0.42, blue: 0.45, alpha: 1.0)
-  })
-
   static let terracottaBright = Color(nsColor: NSColor(name: nil) { appearance in
     appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
       ? NSColor(srgbRed: 0.91, green: 0.49, blue: 0.33, alpha: 1.0) // #E87D54
@@ -171,7 +165,7 @@ enum EditorialPalette {
     endPoint: .bottom
   )
 
-  /// Converts a raw category hex color into a WCAG 4.5:1+ readable foreground text color
+  /// Converts a raw accent hex color into a WCAG 4.5:1+ readable foreground text color
   /// for both dark ink (`#111312`) and warm light paper (`#F6F5F1`).
   static func accessibleText(for hex: String) -> Color {
     let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
@@ -694,27 +688,37 @@ struct KeyboardShortcutsSheet: View {
 // MARK: - Local SF Symbol Mapping (zero deps, zero network)
 
 enum EditorialGlyphs {
-  static func forCategory(_ name: String?, kind: TransactionKind? = nil) -> String {
+  static func forMerchant(_ name: String?, kind: TransactionKind? = nil) -> String {
     if kind == .transfer { return "arrow.left.arrow.right" }
     if kind == .ignored { return "eye.slash" }
-    guard let name = name?.lowercased() else { return "tray" }
-    if name.contains("grocer") { return "basket" }
-    if name.contains("dining") || name.contains("restaurant") || name.contains("food") || name.contains("coffee") {
+    guard let name = name?.lowercased() else { return "creditcard" }
+    if name.contains("grocer") || name.contains("trader joe") || name.contains("whole foods") || name.contains("market") {
+      return "basket"
+    }
+    if name.contains("dining") || name.contains("restaurant") || name.contains("food") || name.contains("coffee") || name.contains("bakery") || name.contains("noodle") || name.contains("cafe") {
       return "fork.knife"
     }
-    if name.contains("housing") || name.contains("rent") || name.contains("mortgage") { return "house" }
-    if name.contains("util") || name.contains("electric") || name.contains("internet") || name.contains("power") {
+    if name.contains("housing") || name.contains("rent") || name.contains("mortgage") || name.contains("apartments") || name.contains("apts") {
+      return "house"
+    }
+    if name.contains("util") || name.contains("electric") || name.contains("internet") || name.contains("power") || name.contains("fiber") {
       return "bolt"
     }
-    if name.contains("transport") || name.contains("gas") || name.contains("travel") || name.contains("flight") {
+    if name.contains("transport") || name.contains("gas") || name.contains("shell") || name.contains("travel") || name.contains("flight") || name.contains("uber") || name.contains("lyft") {
       return "car"
     }
-    if name.contains("sub") || name.contains("entertain") || name.contains("stream") || name.contains("music") {
+    if name.contains("sub") || name.contains("entertain") || name.contains("stream") || name.contains("music") || name.contains("spotify") || name.contains("netflix") || name.contains("icloud") {
       return "play.rectangle"
     }
-    if name.contains("shop") || name.contains("amazon") || name.contains("retail") { return "bag" }
-    if name.contains("health") || name.contains("medical") || name.contains("fitness") { return "heart" }
-    if name.contains("income") || name.contains("salary") || name.contains("paycheck") { return "arrow.down.left" }
+    if name.contains("shop") || name.contains("amazon") || name.contains("amzn") || name.contains("retail") || name.contains("book") {
+      return "bag"
+    }
+    if name.contains("health") || name.contains("medical") || name.contains("fitness") || name.contains("pharmacy") {
+      return "heart"
+    }
+    if name.contains("income") || name.contains("salary") || name.contains("payroll") || name.contains("deposit") {
+      return "arrow.down.left"
+    }
     return "tag"
   }
 

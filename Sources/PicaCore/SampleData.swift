@@ -2,7 +2,7 @@ import Foundation
 
 public enum SampleData {
   /// Populates a fresh store with 6 months of realistic, 100% fictional checking + credit card data
-  /// so the user can explore charts, transfer detection, recurring bills, and triage before importing real CSVs.
+  /// so the user can explore charts, transfer detection, and recurring bills before importing real CSVs.
   public static func loadInto(store: SQLiteStore) throws {
     let checking = Account(
       name: "Everyday Checking",
@@ -27,17 +27,17 @@ public enum SampleData {
     try store.upsertAccount(brokerage)
 
     let starterRules: [Rule] = [
-      Rule(priority: 10, pattern: "PAYROLL", setMerchant: "Employer Payroll", setCategoryId: "cat-income-salary", setKind: .income),
-      Rule(priority: 20, pattern: "OAKWOOD APTS", setMerchant: "Oakwood Apartments", setCategoryId: "cat-housing", setKind: .expense),
-      Rule(priority: 20, pattern: "TRADER JOE", setMerchant: "Trader Joe's", setCategoryId: "cat-groceries", setKind: .expense),
-      Rule(priority: 20, pattern: "WHOLEFDS", setMerchant: "Whole Foods", setCategoryId: "cat-groceries", setKind: .expense),
-      Rule(priority: 20, pattern: "CITY POWER", setMerchant: "City Power", setCategoryId: "cat-utilities", setKind: .expense),
-      Rule(priority: 20, pattern: "FIBERNET", setMerchant: "FiberNet Internet", setCategoryId: "cat-utilities", setKind: .expense),
-      Rule(priority: 30, pattern: "SPOTIFY", setMerchant: "Spotify", setCategoryId: "cat-subscriptions", setKind: .expense),
-      Rule(priority: 30, pattern: "FASTMAIL", setMerchant: "Fastmail", setCategoryId: "cat-subscriptions", setKind: .expense),
-      Rule(priority: 30, pattern: "APPLE.COM/BILL", setMerchant: "iCloud+", setCategoryId: "cat-subscriptions", setKind: .expense),
-      Rule(priority: 40, pattern: "BLUE BOTTLE", setMerchant: "Blue Bottle Coffee", setCategoryId: "cat-dining", setKind: .expense),
-      Rule(priority: 40, pattern: "SHELL OIL", setMerchant: "Shell", setCategoryId: "cat-transport", setKind: .expense),
+      Rule(priority: 10, pattern: "PAYROLL", setMerchant: "Employer Payroll", setKind: .income),
+      Rule(priority: 20, pattern: "OAKWOOD APTS", setMerchant: "Oakwood Apartments", setKind: .expense),
+      Rule(priority: 20, pattern: "TRADER JOE", setMerchant: "Trader Joe's", setKind: .expense),
+      Rule(priority: 20, pattern: "WHOLEFDS", setMerchant: "Whole Foods", setKind: .expense),
+      Rule(priority: 20, pattern: "CITY POWER", setMerchant: "City Power", setKind: .expense),
+      Rule(priority: 20, pattern: "FIBERNET", setMerchant: "FiberNet Internet", setKind: .expense),
+      Rule(priority: 30, pattern: "SPOTIFY", setMerchant: "Spotify", setKind: .expense),
+      Rule(priority: 30, pattern: "FASTMAIL", setMerchant: "Fastmail", setKind: .expense),
+      Rule(priority: 30, pattern: "APPLE.COM/BILL", setMerchant: "iCloud+", setKind: .expense),
+      Rule(priority: 40, pattern: "BLUE BOTTLE", setMerchant: "Blue Bottle Coffee", setKind: .expense),
+      Rule(priority: 40, pattern: "SHELL OIL", setMerchant: "Shell", setKind: .expense),
     ]
     for rule in starterRules {
       try store.upsertRule(rule)
@@ -74,7 +74,7 @@ public enum SampleData {
       cardLines.append("\(ym)-18,AMZN MKTP US*2H8K1,\(String(format: "%.2f", 64.90 + Double((idx % 4) * 29)))")
     }
 
-    // Leave a couple of fresh uncategorized items for the Triage Queue demo
+    // Extra recent retail charges
     cardLines.append("2026-12-22,SQ *CORNER BAKERY,14.50")
     cardLines.append("2026-12-23,HARBOR BOOKSHOP,28.95")
 
