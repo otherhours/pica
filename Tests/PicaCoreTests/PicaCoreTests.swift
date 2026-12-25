@@ -228,4 +228,96 @@ final class PicaCoreTests: XCTestCase {
     XCTAssertTrue(names.contains("FiberNet Internet"))
     XCTAssertFalse(names.contains("Harbor Bookshop"))
   }
+
+  func testAmazonDateParsingAndHeaderDetection() {
+    XCTAssertEqual(DateHelpers.parseBankDate("December 13, 2016 12:32 PM (EST)", preferredFormat: nil), "2016-12-13")
+    XCTAssertEqual(DateHelpers.parseBankDate("July 18, 2011 3:57 PM (EDT)", preferredFormat: nil), "2011-07-18")
+    XCTAssertEqual(
+      DateHelpers.detectDateFormat(from: ["December 13, 2016 12:32 PM (EST)", "July 18, 2011 3:57 PM (EDT)"]),
+      "MMMM d, yyyy h:mm a"
+    )
+
+    XCTAssertTrue(AmazonHistoryEngine.isAmazonHistoryCSV(headers: [
+      "Transaction", "Amount", "Created", "Date", "Hidden", "Original Quantity", "Place", "Transaction ID",
+    ]))
+    XCTAssertFalse(AmazonHistoryEngine.isAmazonHistoryCSV(headers: ["Date", "Description", "Amount"]))
+  }
+
+  func testAmazonImportCollapsesOverlappingSummariesAndIsolatesFromLedger() throws {
+    let store = try SQLiteStore(url: nil)
+    let csv = """
+    Transaction,Amount,Created,Date,Hidden,Original Quantity,Place,Transaction ID
+    "Item Summary A, Item Summary B",$125.86,"February 6, 2026 12:18 AM","February 4, 2026 3:37 AM (EST)",No,,,112-5580398-7447437-LINE-01
+    "Item A",$75.86,"February 18, 2026 8:35 PM","February 4, 2026 2:01 AM (EST)",No,1,"123 Main St, Greenville, SC 29601-1808, United States",112-5580398-7447437-LINE-02
+    "Item B",$50.00,"February 18, 2026 8:35 PM","February 4, 2026 2:01 AM (EST)",No,2,"123 Main St, Greenville, SC 29601-1808, United States",112-5580398-7447437-LINE-03
+    "Solo Robot Vacuum","$1,239.14","February 16, 2026 2:03 PM","February 8, 2026 3:16 PM (EST)",No,,,112-2848695-8876247-LINE-01
+    "Free Promo Item",$0.00,"February 18, 2026 8:35 PM","February 7, 2026 5:27 PM (EST)",No,0,"456 Oak Ave, Elloree, SC 29047, United States",112-4527102-3701060-LINE-01
+    """
+    let data = Data(csv.utf8)
+
+    let preview = try AmazonHistoryEngine.previewCSV(data: data, sourceFilename: "amazon.csv")
+    XCTAssertEqual(preview.totalRows, 5)
+    XCTAssertEqual(preview.uniqueOrderCount, 3)
+    XCTAssertEqual(preview.itemizedRowCount, 3)
+    XCTAssertEqual(preview.summaryOnlyCount, 1)
+    XCTAssertEqual(preview.collapsedSummaryCount, 1)
+    XCTAssertEqual(preview.zeroAmountCount, 1)
+    XCTAssertEqual(preview.estimatedTotalCents, 136_500) // $125.86 + $1,239.14 (no double-count)
+
+    let outcome = try AmazonHistoryEngine.importCSV(data: data, sourceFilename: "amazon.csv", store: store)
+    XCTAssertFalse(outcome.alreadyImportedFile)
+    XCTAssertEqual(outcome.insertedCount, 4)
+    XCTAssertEqual(outcome.collapsedSummaryCount, 1)
+
+    // Bank ledger stays completely untouched (zero double-counting!)
+    XCTAssertTrue(try store.fetchTransactions().isEmpty)
+    XCTAssertTrue(try store.fetchAccounts().isEmpty)
+
+    // Re-importing the exact file hits the SHA-256 guard
+    let replay = try AmazonHistoryEngine.importCSV(data: data, sourceFilename: "amazon.csv", store: store)
+    XCTAssertTrue(replay.alreadyImportedFile)
+    XCTAssertEqual(replay.insertedCount, 0)
+
+    // Later export with itemized lines replaces the earlier summary-only order
+    let backfillCSV = """
+    Transaction,Amount,Created,Date,Hidden,Original Quantity,Place,Transaction ID
+    "Solo Robot Vacuum (Itemized)","$1,239.14","February 20, 2026 1:00 PM","February 8, 2026 3:16 PM (EST)",No,1,"Greenville, SC, United States",112-2848695-8876247-LINE-01
+    """
+    let backfill = try AmazonHistoryEngine.importCSV(
+      data: Data(backfillCSV.utf8),
+      sourceFilename: "amazon-backfill.csv",
+      store: store
+    )
+    XCTAssertEqual(backfill.insertedCount, 1)
+    XCTAssertEqual(backfill.collapsedSummaryCount, 1)
+
+    let vacuum = try store.fetchAmazonItems().filter { $0.orderId == "112-2848695-8876247" }
+    XCTAssertEqual(vacuum.count, 1)
+    XCTAssertFalse(vacuum[0].isSummary)
+    XCTAssertEqual(vacuum[0].title, "Solo Robot Vacuum (Itemized)")
+
+    // Analytics check
+    let allItems = try store.fetchAmazonItems()
+    let orders = AmazonHistoryEngine.orders(from: allItems)
+    XCTAssertEqual(orders.count, 3)
+    let byYear = AmazonHistoryEngine.spendByYear(from: allItems)
+    XCTAssertEqual(byYear.first?.period, "2026")
+    XCTAssertEqual(byYear.first?.totalCents, 136_500)
+
+    // Wipe cleans Amazon tables too
+    try store.wipeAllData()
+    XCTAssertTrue(try store.fetchAmazonItems().isEmpty)
+    XCTAssertTrue(try store.fetchAmazonImportBatches().isEmpty)
+  }
+
+  func testAmazonShortLabels() {
+    XCTAssertEqual(
+      AmazonHistoryEngine.shortPlaceLabel("305 Shoremont Dr, Charleston, SC 29492-8744, United States"),
+      "305 Shoremont Dr, Charleston, SC 29492"
+    )
+    XCTAssertEqual(
+      AmazonHistoryEngine.shortTitle("Purple Harmony Pillow | The Greatest Pillow Ever Invented, Hex Grid, No Pressure Support"),
+      "Purple Harmony Pillow"
+    )
+  }
 }

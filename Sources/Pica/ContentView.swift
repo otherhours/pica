@@ -50,7 +50,7 @@ struct ContentView: View {
     } detail: {
       ZStack(alignment: .bottom) {
         Group {
-          if state.transactions.isEmpty && state.selectedSection != .settings {
+          if state.transactions.isEmpty && state.selectedSection != .settings && state.selectedSection != .amazon {
             EmptyLedgerView(state: state)
           } else {
             switch state.selectedSection {
@@ -64,6 +64,8 @@ struct ContentView: View {
               TriageView(state: state)
             case .ledger:
               LedgerView(state: state)
+            case .amazon:
+              AmazonView(state: state)
             case .settings:
               RulesAndImportsView(state: state)
             }
@@ -89,7 +91,7 @@ struct ContentView: View {
       .animation(.spring(duration: 0.28), value: state.statusMessage)
       .navigationTitle(state.selectedSection.title)
       .toolbar {
-        if !state.accounts.isEmpty && state.selectedSection != .settings {
+        if !state.accounts.isEmpty && state.selectedSection != .settings && state.selectedSection != .amazon {
           ToolbarItem(placement: .automatic) {
             Picker("Account", selection: $state.accountFilter) {
               Text("All Accounts").tag("")
@@ -151,6 +153,9 @@ struct ContentView: View {
     }
     .sheet(item: $state.pendingImport) { pending in
       ImportSheet(state: state, pending: pending)
+    }
+    .sheet(item: $state.pendingAmazonImport) { pending in
+      AmazonImportSheet(state: state, pending: pending)
     }
     .alert(
       "Something went wrong",
