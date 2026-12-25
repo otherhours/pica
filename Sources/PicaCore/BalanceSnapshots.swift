@@ -3,6 +3,7 @@ import Foundation
 public enum SnapshotSourceKind: String, Codable, CaseIterable, Identifiable, Sendable {
   case manual
   case fidelityBalances = "fidelity_balances"
+  case pdfStatement = "pdf_statement"
 
   public var id: String { rawValue }
 
@@ -10,6 +11,7 @@ public enum SnapshotSourceKind: String, Codable, CaseIterable, Identifiable, Sen
     switch self {
     case .manual: return "Manual Check-in"
     case .fidelityBalances: return "Fidelity Balances CSV"
+    case .pdfStatement: return "PDF Statement"
     }
   }
 }

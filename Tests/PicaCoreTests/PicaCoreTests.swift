@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 @testable import PicaCore
@@ -552,5 +553,147 @@ final class PicaCoreTests: XCTestCase {
     XCTAssertGreaterThan(flow.internalTransferVolumeCents, 0)
     XCTAssertEqual(flow.transferFlows.count, 1)
     XCTAssertFalse(flow.outflowBuckets.isEmpty)
+  }
+
+  private func makeSyntheticPDF(lines: [String]) -> Data {
+    let data = NSMutableData()
+    var pageRect = CGRect(x: 0, y: 0, width: 612, height: 792)
+    guard let consumer = CGDataConsumer(data: data as CFMutableData),
+          let ctx = CGContext(consumer: consumer, mediaBox: &pageRect, nil) else {
+      XCTFail("Failed to create PDF CGContext")
+      return Data()
+    }
+    ctx.beginPDFPage(nil)
+    let graphicsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = graphicsCtx
+
+    let attrs: [NSAttributedString.Key: Any] = [
+      .font: NSFont.systemFont(ofSize: 12),
+      .foregroundColor: NSColor.black,
+    ]
+    var y: CGFloat = 740
+    for line in lines {
+      (line as NSString).draw(at: NSPoint(x: 40, y: y), withAttributes: attrs)
+      y -= 20
+    }
+
+    NSGraphicsContext.restoreGraphicsState()
+    ctx.endPDFPage()
+    ctx.closePDF()
+    return data as Data
+  }
+
+  func testPDFStatementParsingCheckingCreditAndBrokerage() throws {
+    // 1. Bank checking statement
+    let bankPDF = makeSyntheticPDF(lines: [
+      "SoFi Checking Account Statement",
+      "Statement Period: 11/01/2026 - 11/30/2026",
+      "Beginning Balance $12,345.67",
+      "Deposits and Other Additions $4,200.00",
+      "Withdrawals and Other Subtractions -$1,800.50",
+      "Ending Balance $14,745.17",
+    ])
+    XCTAssertTrue(StatementPDFParser.isPDF(url: URL(fileURLWithPath: "/tmp/sofi.pdf"), data: bankPDF))
+    let bankPreview = try StatementPDFParser.parse(data: bankPDF, sourceFilename: "sofi-nov.pdf")
+    XCTAssertEqual(bankPreview.detectedInstitution, "SoFi")
+    XCTAssertEqual(bankPreview.detectedAccountKind, .checking)
+    XCTAssertEqual(bankPreview.statementDate, "2026-11-30")
+    XCTAssertTrue(bankPreview.didDetectDate)
+    XCTAssertEqual(bankPreview.endingBalanceCents, 1_474_517)
+    XCTAssertEqual(bankPreview.beginningBalanceCents, 1_234_567)
+    XCTAssertEqual(bankPreview.depositsCents, 420_000)
+    XCTAssertEqual(bankPreview.withdrawalsCents, -180_050)
+
+    // 2. Credit card statement (normalizes New Balance to negative debt)
+    let cardPDF = makeSyntheticPDF(lines: [
+      "Alliant Credit Card Statement",
+      "Statement Closing Date: December 18, 2026",
+      "Previous Balance $1,200.00",
+      "Payments and Credits -$1,200.00",
+      "New Balance $845.32",
+      "Minimum Payment Due $25.00",
+    ])
+    let cardPreview = try StatementPDFParser.parse(data: cardPDF, sourceFilename: "alliant-cc.pdf")
+    XCTAssertEqual(cardPreview.detectedInstitution, "Alliant")
+    XCTAssertEqual(cardPreview.detectedAccountKind, .credit)
+    XCTAssertEqual(cardPreview.statementDate, "2026-12-18")
+    XCTAssertEqual(cardPreview.endingBalanceCents, -84_532)
+    XCTAssertEqual(cardPreview.beginningBalanceCents, -120_000)
+
+    // 3. Brokerage statement
+    let brokeragePDF = makeSyntheticPDF(lines: [
+      "Fidelity Brokerage Statement",
+      "November 1, 2026 - November 30, 2026",
+      "Beginning Account Value $21,000.00",
+      "Ending Account Value $24,839.73",
+    ])
+    let brokPreview = try StatementPDFParser.parse(data: brokeragePDF, sourceFilename: "fidelity-nov.pdf")
+    XCTAssertEqual(brokPreview.detectedInstitution, "Fidelity")
+    XCTAssertEqual(brokPreview.detectedAccountKind, .investment)
+    XCTAssertEqual(brokPreview.statementDate, "2026-11-30")
+    XCTAssertEqual(brokPreview.endingBalanceCents, 2_483_973)
+
+    // 4. Rejects non-PDF bytes cleanly
+    XCTAssertThrowsError(try StatementPDFParser.parse(data: Data("not a pdf".utf8), sourceFilename: "bad.pdf"))
+  }
+
+  func testCombinedCheckingAndSavingsPDFSplitsIntoSeparateAccounts() throws {
+    // Stacked sections (SoFi / credit union style)
+    let stacked = makeSyntheticPDF(lines: [
+      "SoFi Monthly Statement",
+      "Statement Period: 11/01/2026 - 11/30/2026",
+      "SoFi Checking Account Summary",
+      "Beginning Balance $4,000.00",
+      "Ending Balance $5,125.40",
+      "SoFi Savings Account Summary",
+      "Beginning Balance $20,000.00",
+      "Ending Balance $25,300.00",
+      "Total Ending Balance $30,425.40",
+    ])
+    let stackedPreview = try StatementPDFParser.parse(data: stacked, sourceFilename: "sofi-combined.pdf")
+    XCTAssertEqual(stackedPreview.detectedInstitution, "SoFi")
+    XCTAssertEqual(stackedPreview.statementDate, "2026-11-30")
+    let checkingRow = stackedPreview.candidates.first { $0.suggestedKind == .checking }
+    let savingsRow = stackedPreview.candidates.first { $0.suggestedKind == .savings }
+    let totalRow = stackedPreview.candidates.first { $0.isAggregateTotal }
+    XCTAssertEqual(checkingRow?.amountCents, 512_540)
+    XCTAssertEqual(savingsRow?.amountCents, 2_530_000)
+    XCTAssertEqual(totalRow?.amountCents, 3_042_540)
+
+    // Inline combined summary table (Alliant style)
+    let inline = makeSyntheticPDF(lines: [
+      "Alliant Credit Union Statement",
+      "Statement Period: 11/01/2026 - 11/30/2026",
+      "Account Summary",
+      "High-Rate Checking $1,200.00 $2,400.00 $1,950.25",
+      "High-Rate Savings $2,100.00 $300.00 $2,400.00",
+    ])
+    let inlinePreview = try StatementPDFParser.parse(data: inline, sourceFilename: "alliant-combined.pdf")
+    XCTAssertEqual(inlinePreview.detectedInstitution, "Alliant")
+    XCTAssertEqual(inlinePreview.candidates.first { $0.suggestedKind == .checking }?.amountCents, 195_025)
+    XCTAssertEqual(inlinePreview.candidates.first { $0.suggestedKind == .savings }?.amountCents, 240_000)
+  }
+
+  func testSoFiConcatenatedMultiPageCurrentBalancePDF() throws {
+    let sofiTextPDF = makeSyntheticPDF(lines: [
+      "SoFi Monthly Statement Period",
+      "Nov 1, 2026 - Nov 30, 2026",
+      "Checking Account - 9855",
+      "Current Balance  Monthly Interest Paid  Annual Percentage Yield Earned",
+      "$9,496.02  $3.94  0.50%",
+      "Beginning Balance  Year-to-date Interest Paid",
+      "$10,403.77  $41.96",
+      "Savings Account - 3966",
+      "Current Balance  Monthly Interest Paid  Annual Percentage Yield Earned",
+      "$16,823.52  $34.18  3.30%",
+      "Beginning Balance  Year-to-date Interest Paid",
+      "$11,789.34  $313.29",
+    ])
+    let preview = try StatementPDFParser.parse(data: sofiTextPDF, sourceFilename: "sofi-statement.pdf")
+    XCTAssertEqual(preview.detectedInstitution, "SoFi")
+    XCTAssertEqual(preview.statementDate, "2026-11-30")
+    XCTAssertEqual(preview.candidates.first { $0.suggestedKind == .checking }?.amountCents, 949_602)
+    XCTAssertEqual(preview.candidates.first { $0.suggestedKind == .savings }?.amountCents, 1_682_352)
   }
 }
