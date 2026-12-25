@@ -428,4 +428,129 @@ final class PicaCoreTests: XCTestCase {
     XCTAssertTrue(replay.alreadyImportedFile)
     XCTAssertEqual(replay.insertedCount, 0)
   }
+
+  func testFidelityBalancesDetectionParsingAndSnapshotForwardFill() throws {
+    let csv = """
+    ,Balance,Day change
+    Total account value,15000.50,120.25
+    AVAILABLE TO TRADE,,
+    Available to trade (all settled),5000.50,
+    HOLDINGS,,
+    Cash and credits,5000.50,
+    Value of your investments,10000.00,120.25
+
+    "The data and information in this spreadsheet is provided to you solely for your use."
+    "Brokerage services are provided by Fidelity Brokerage Services LLC."
+
+    Date downloaded 12/24/2026 11:18 PM ET
+    """
+    let data = Data(csv.utf8)
+    XCTAssertTrue(BalanceSnapshotEngine.isFidelityBalancesCSV(data: data))
+    XCTAssertFalse(BalanceSnapshotEngine.isFidelityBalancesCSV(data: Data("Date,Description,Amount\n2026-12-01,Test,10.00".utf8)))
+
+    let preview = try BalanceSnapshotEngine.previewFidelityBalances(
+      data: data,
+      sourceFilename: "Balances_for_Account_X12345678.csv"
+    )
+    XCTAssertEqual(preview.accountHint, "X12345678")
+    XCTAssertEqual(preview.asOfDate, "2026-12-24")
+    XCTAssertEqual(preview.totalBalanceCents, 1_500_050)
+    XCTAssertEqual(preview.cashCents, 500_050)
+    XCTAssertEqual(preview.investmentCents, 1_000_000)
+    XCTAssertEqual(preview.dayChangeCents, 12_025)
+
+    // SQLite upsert + forward-fill test
+    let store = try SQLiteStore(url: nil)
+    let checking = Account(name: "Checking", kind: .checking)
+    let brokerage = Account(name: "Brokerage", kind: .investment)
+    let card = Account(name: "Card", kind: .credit, signConvention: .positiveIsOutflow)
+    try store.upsertAccount(checking)
+    try store.upsertAccount(brokerage)
+    try store.upsertAccount(card)
+
+    try store.upsertAccountSnapshot(AccountSnapshot(
+      accountId: checking.id, asOfDate: "2026-11-30", balanceCents: 1_000_000, sourceKind: .manual
+    ))
+    try store.upsertAccountSnapshot(AccountSnapshot(
+      accountId: card.id, asOfDate: "2026-11-30", balanceCents: -100_000, sourceKind: .manual
+    ))
+    try store.upsertAccountSnapshot(AccountSnapshot(
+      accountId: brokerage.id, asOfDate: "2026-12-24",
+      balanceCents: preview.totalBalanceCents, cashCents: preview.cashCents,
+      investmentCents: preview.investmentCents, sourceFilename: preview.sourceFilename,
+      sourceKind: .fidelityBalances
+    ))
+    // Upserting same (account, date, sourceKind) updates in place instead of duplicating
+    try store.upsertAccountSnapshot(AccountSnapshot(
+      accountId: checking.id, asOfDate: "2026-11-30", balanceCents: 1_050_000, sourceKind: .manual
+    ))
+
+    let stored = try store.fetchAccountSnapshots()
+    XCTAssertEqual(stored.count, 3)
+
+    let trend = BalanceSnapshotEngine.buildTrendSeries(snapshots: stored, accounts: [checking, brokerage, card])
+    XCTAssertEqual(trend.count, 2)
+    XCTAssertEqual(trend[0].totalCents, 950_000) // 10,500 - 1,000
+    XCTAssertEqual(trend[1].totalCents, 2_450_050) // 10,500 - 1,000 + 15,000.50 (forward-filled!)
+    XCTAssertEqual(trend[1].cashCents, 1_550_050) // 10,500 checking + 5,000.50 brokerage cash
+    XCTAssertEqual(trend[1].investmentCents, 1_000_000)
+    XCTAssertEqual(trend[1].debtCents, -100_000)
+  }
+
+  func testSmartCreditCardSignDetectionEvenWithoutCreditKind() {
+    let headers = ["Date", "Description", "Amount"]
+    let sampleRows: [[String]] = [
+      ["2026-12-01", "COFFEE", "5.50"],
+      ["2026-12-02", "GROCERY", "62.10"],
+      ["2026-12-03", "DINING", "41.00"],
+      ["2026-12-04", "FUEL", "48.20"],
+      ["2026-12-05", "BOOKSHOP", "24.00"],
+      ["2026-12-06", "STREAMING", "14.99"],
+      ["2026-12-07", "PAYMENT THANK YOU", "-850.00"],
+    ]
+    let suggested = CSVParser.suggestProfile(
+      headers: headers,
+      sampleRows: sampleRows,
+      accountKind: .checking,
+      suggestedName: "statement-export"
+    )
+    XCTAssertEqual(suggested.signConvention, .positiveIsOutflow)
+  }
+
+  func testTrendSeriesVarianceAndMoneyFlowWorkOutOfTheBox() throws {
+    let store = try SQLiteStore(url: nil)
+    try SampleData.loadInto(store: store)
+    let txs = try store.fetchTransactions()
+    let accounts = try store.fetchAccounts()
+    let categories = try store.fetchCategories()
+    let snapshots = try store.fetchAccountSnapshots()
+
+    // Sample data should auto-link checking <-> card payment transfers
+    let linkedTransfers = txs.filter { $0.kind == .transfer }
+    XCTAssertEqual(linkedTransfers.count, 12) // 6 monthly pairs
+    XCTAssertGreaterThanOrEqual(snapshots.count, 18)
+
+    let trends = LedgerEngine.monthlyTrendSeries(transactions: txs, rollingWindow: 3)
+    XCTAssertEqual(trends.count, 6)
+    XCTAssertNil(trends[0].momNetDeltaCents)
+    XCTAssertNotNil(trends[1].momNetDeltaCents)
+
+    let expectedRolling = (trends[3].netCents + trends[4].netCents + trends[5].netCents) / 3
+    XCTAssertEqual(abs(trends[5].rollingNetCents - expectedRolling) <= 1, true)
+
+    let variance = try XCTUnwrap(LedgerEngine.monthVariance(
+      transactions: txs, yearMonth: "2026-12", accounts: accounts
+    ))
+    XCTAssertEqual(variance.topDrivers.count, 5)
+    XCTAssertNotNil(variance.baselineNetCents)
+
+    let flow = LedgerEngine.moneyFlowSummary(
+      transactions: txs, accounts: accounts, categories: categories, yearMonth: nil
+    )
+    XCTAssertGreaterThan(flow.totalInflowCents, 0)
+    XCTAssertGreaterThan(flow.totalOutflowCents, 0)
+    XCTAssertGreaterThan(flow.internalTransferVolumeCents, 0)
+    XCTAssertEqual(flow.transferFlows.count, 1)
+    XCTAssertFalse(flow.outflowBuckets.isEmpty)
+  }
 }

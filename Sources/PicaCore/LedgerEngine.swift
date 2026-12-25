@@ -594,4 +594,304 @@ public enum LedgerEngine {
   public static func availableMonths(transactions: [Transaction]) -> [String] {
     Array(Set(transactions.map { $0.yearMonth })).sorted(by: >)
   }
+
+  // MARK: - V2 Trend & Flow Analytics
+
+  /// Auto-links high-confidence equal-and-opposite internal transfers across accounts
+  /// so trend lines and flow views stay clean without manual triage homework.
+  @discardableResult
+  public static func autoLinkHighConfidenceTransfers(
+    store: SQLiteStore,
+    maxDaysApart: Int = 3,
+    minConfidence: Double = 0.85
+  ) throws -> Int {
+    let transactions = try store.fetchTransactions()
+    let candidates = detectTransferCandidates(transactions: transactions, maxDaysApart: maxDaysApart)
+      .filter { $0.confidence >= minConfidence }
+
+    var usedIds = Set<String>()
+    var linked = 0
+    for c in candidates {
+      guard !usedIds.contains(c.outflowTx.id), !usedIds.contains(c.inflowTx.id) else { continue }
+      try store.linkTransferPair(outflowId: c.outflowTx.id, inflowId: c.inflowTx.id)
+      usedIds.insert(c.outflowTx.id)
+      usedIds.insert(c.inflowTx.id)
+      linked += 1
+    }
+    return linked
+  }
+
+  /// Monthly cash flow enriched with trailing 3-month rolling averages and MoM net deltas.
+  public static func monthlyTrendSeries(
+    transactions: [Transaction],
+    rollingWindow: Int = 3
+  ) -> [MonthlyTrendPoint] {
+    let base = monthlyCashFlow(transactions: transactions)
+    let w = max(1, rollingWindow)
+    var results: [MonthlyTrendPoint] = []
+
+    for (idx, pt) in base.enumerated() {
+      let start = max(0, idx - w + 1)
+      let slice = base[start...idx]
+      let count = Int64(slice.count)
+      let rIncome = slice.reduce(Int64(0)) { $0 + $1.incomeCents } / count
+      let rExpense = slice.reduce(Int64(0)) { $0 + $1.expenseCents } / count
+      let rNet = rIncome - rExpense
+      let prevNet = idx > 0 ? base[idx - 1].netCents : nil
+      let delta = prevNet.map { pt.netCents - $0 }
+      let rate: Double? = pt.incomeCents > 0 ? Double(pt.netCents) / Double(pt.incomeCents) : nil
+
+      results.append(MonthlyTrendPoint(
+        yearMonth: pt.yearMonth,
+        incomeCents: pt.incomeCents,
+        expenseCents: pt.expenseCents,
+        rollingIncomeCents: rIncome,
+        rollingExpenseCents: rExpense,
+        rollingNetCents: rNet,
+        momNetDeltaCents: delta,
+        savingsRate: rate
+      ))
+    }
+    return results
+  }
+
+  /// Explains why a given month moved vs. the trailing baseline, highlighting the top spike drivers.
+  public static func monthVariance(
+    transactions: [Transaction],
+    yearMonth: String,
+    accounts: [Account],
+    maxDrivers: Int = 5
+  ) -> MonthVariance? {
+    let trends = monthlyTrendSeries(transactions: transactions, rollingWindow: 3)
+    guard let idx = trends.firstIndex(where: { $0.yearMonth == yearMonth }) else { return nil }
+    let current = trends[idx]
+    let priorSlice = idx > 0 ? Array(trends[max(0, idx - 3)..<idx]) : []
+    let baselineNet: Int64? = priorSlice.isEmpty
+      ? nil
+      : priorSlice.reduce(Int64(0)) { $0 + $1.netCents } / Int64(priorSlice.count)
+    let baselineExpense: Int64? = priorSlice.isEmpty
+      ? nil
+      : priorSlice.reduce(Int64(0)) { $0 + $1.expenseCents } / Int64(priorSlice.count)
+
+    let accountMap = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0) })
+    let monthTx = transactions.filter {
+      $0.yearMonth == yearMonth && $0.kind != .transfer && $0.kind != .ignored
+    }
+    let drivers = monthTx
+      .sorted { abs($0.amountCents) > abs($1.amountCents) }
+      .prefix(maxDrivers)
+      .map { tx in
+        SpikeDriver(
+          transaction: tx,
+          accountName: accountMap[tx.accountId]?.name ?? "Account"
+        )
+      }
+
+    return MonthVariance(
+      yearMonth: yearMonth,
+      netCents: current.netCents,
+      baselineNetCents: baselineNet,
+      expenseCents: current.expenseCents,
+      baselineExpenseCents: baselineExpense,
+      topDrivers: Array(drivers)
+    )
+  }
+
+  /// Builds a high-level money flow model (Sources -> Accounts -> Outflow Buckets + Internal Transfers)
+  /// that remains useful even when zero transactions are categorized.
+  public static func moneyFlowSummary(
+    transactions: [Transaction],
+    accounts: [Account],
+    categories: [Category],
+    yearMonth: String? = nil
+  ) -> MoneyFlowSummary {
+    let accountMap = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0) })
+    let categoryMap = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
+
+    let scoped = transactions.filter { tx in
+      guard tx.kind != .ignored else { return false }
+      if let yearMonth, !yearMonth.isEmpty {
+        return tx.yearMonth == yearMonth
+      }
+      return true
+    }
+
+    var totalIn: Int64 = 0
+    var totalOut: Int64 = 0
+    var inflowByAcct: [String: Int64] = [:]
+    var outflowByBucket: [String: (label: String, colorHex: String, cents: Int64, count: Int)] = [:]
+    var txById: [String: Transaction] = [:]
+    for tx in scoped { txById[tx.id] = tx }
+
+    var transferVolume: Int64 = 0
+    var pairBuckets: [String: (fromId: String, toId: String, cents: Int64, count: Int)] = [:]
+    var seenPairs = Set<String>()
+
+    for tx in scoped {
+      if tx.kind == .transfer {
+        if let partnerId = tx.transferPairId {
+          let canonical = [tx.id, partnerId].sorted().joined(separator: "::")
+          if !seenPairs.contains(canonical), tx.amountCents < 0, let partner = txById[partnerId] {
+            seenPairs.insert(canonical)
+            let mag = abs(tx.amountCents)
+            transferVolume += mag
+            let key = "\(tx.accountId)->\(partner.accountId)"
+            var entry = pairBuckets[key, default: (tx.accountId, partner.accountId, 0, 0)]
+            entry.cents += mag
+            entry.count += 1
+            pairBuckets[key] = entry
+          }
+        }
+        continue
+      }
+
+      if tx.kind == .income && tx.amountCents > 0 {
+        totalIn += tx.amountCents
+        inflowByAcct[tx.accountId, default: 0] += tx.amountCents
+      } else if tx.kind == .expense && tx.amountCents < 0 {
+        let mag = abs(tx.amountCents)
+        totalOut += mag
+        let bucketKey: String
+        let label: String
+        let hex: String
+        if let catId = tx.categoryId, let cat = categoryMap[catId] {
+          bucketKey = "cat:\(cat.id)"
+          label = cat.name
+          hex = cat.colorHex
+        } else {
+          let acct = accountMap[tx.accountId]
+          bucketKey = "acct:\(tx.accountId)"
+          label = acct.map { "\($0.name) Outflows" } ?? "Uncategorized Outflows"
+          hex = acct?.kind == .credit ? "#C85A32" : "#6D7A8A"
+        }
+        var b = outflowByBucket[bucketKey, default: (label, hex, 0, 0)]
+        b.cents += mag
+        b.count += 1
+        outflowByBucket[bucketKey] = b
+      } else if tx.kind == .refund {
+        let mag = abs(tx.amountCents)
+        totalOut = max(0, totalOut - mag)
+      }
+    }
+
+    let inflowNodes = inflowByAcct.map { acctId, cents in
+      AccountFlowTotal(
+        accountId: acctId,
+        accountName: accountMap[acctId]?.name ?? "Account",
+        accountKind: accountMap[acctId]?.kind ?? .checking,
+        amountCents: cents
+      )
+    }.sorted { $0.amountCents > $1.amountCents }
+
+    let outflowNodes = outflowByBucket.map { key, val in
+      FlowBucket(
+        id: key,
+        label: val.label,
+        colorHex: val.colorHex,
+        amountCents: val.cents,
+        transactionCount: val.count,
+        share: totalOut > 0 ? Double(val.cents) / Double(totalOut) : 0
+      )
+    }.sorted { $0.amountCents > $1.amountCents }
+
+    let transferFlows = pairBuckets.values.map { entry in
+      AccountTransferFlow(
+        fromAccountId: entry.fromId,
+        fromAccountName: accountMap[entry.fromId]?.name ?? "Account",
+        toAccountId: entry.toId,
+        toAccountName: accountMap[entry.toId]?.name ?? "Account",
+        amountCents: entry.cents,
+        count: entry.count
+      )
+    }.sorted { $0.amountCents > $1.amountCents }
+
+    return MoneyFlowSummary(
+      yearMonth: yearMonth,
+      totalInflowCents: totalIn,
+      totalOutflowCents: totalOut,
+      internalTransferVolumeCents: transferVolume,
+      inflowByAccount: inflowNodes,
+      outflowBuckets: outflowNodes,
+      transferFlows: transferFlows
+    )
+  }
+}
+
+public struct MonthlyTrendPoint: Identifiable, Equatable, Sendable {
+  public var id: String { yearMonth }
+  public var yearMonth: String
+  public var incomeCents: Int64
+  public var expenseCents: Int64
+  public var netCents: Int64 { incomeCents - expenseCents }
+  public var rollingIncomeCents: Int64
+  public var rollingExpenseCents: Int64
+  public var rollingNetCents: Int64
+  public var momNetDeltaCents: Int64?
+  public var savingsRate: Double?
+}
+
+public struct SpikeDriver: Identifiable, Equatable, Sendable {
+  public var id: String { transaction.id }
+  public var transaction: Transaction
+  public var accountName: String
+}
+
+public struct MonthVariance: Identifiable, Equatable, Sendable {
+  public var id: String { yearMonth }
+  public var yearMonth: String
+  public var netCents: Int64
+  public var baselineNetCents: Int64?
+  public var expenseCents: Int64
+  public var baselineExpenseCents: Int64?
+  public var topDrivers: [SpikeDriver]
+
+  public var netDeltaFromBaselineCents: Int64? {
+    baselineNetCents.map { netCents - $0 }
+  }
+
+  public var expenseRatioToBaseline: Double? {
+    guard let baselineExpenseCents, baselineExpenseCents > 0 else { return nil }
+    return Double(expenseCents) / Double(baselineExpenseCents)
+  }
+}
+
+public struct AccountFlowTotal: Identifiable, Equatable, Sendable {
+  public var id: String { accountId }
+  public var accountId: String
+  public var accountName: String
+  public var accountKind: AccountKind
+  public var amountCents: Int64
+}
+
+public struct FlowBucket: Identifiable, Equatable, Sendable {
+  public var id: String
+  public var label: String
+  public var colorHex: String
+  public var amountCents: Int64
+  public var transactionCount: Int
+  public var share: Double
+}
+
+public struct AccountTransferFlow: Identifiable, Equatable, Sendable {
+  public var id: String { "\(fromAccountId)->\(toAccountId)" }
+  public var fromAccountId: String
+  public var fromAccountName: String
+  public var toAccountId: String
+  public var toAccountName: String
+  public var amountCents: Int64
+  public var count: Int
+}
+
+public struct MoneyFlowSummary: Equatable, Sendable {
+  public var yearMonth: String?
+  public var totalInflowCents: Int64
+  public var totalOutflowCents: Int64
+  public var internalTransferVolumeCents: Int64
+  public var inflowByAccount: [AccountFlowTotal]
+  public var outflowBuckets: [FlowBucket]
+  public var transferFlows: [AccountTransferFlow]
+
+  public var netSavedCents: Int64 {
+    totalInflowCents - totalOutflowCents
+  }
 }

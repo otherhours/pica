@@ -183,8 +183,24 @@ public final class SQLiteStore {
     CREATE INDEX IF NOT EXISTS idx_amazon_order_id ON amazon_items(order_id);
     CREATE INDEX IF NOT EXISTS idx_amazon_place ON amazon_items(place);
     CREATE INDEX IF NOT EXISTS idx_amazon_batch ON amazon_items(import_batch_id);
+
+    CREATE TABLE IF NOT EXISTS account_snapshots (
+      id TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      as_of_date TEXT NOT NULL,
+      balance_cents INTEGER NOT NULL,
+      cash_cents INTEGER,
+      investment_cents INTEGER,
+      source_filename TEXT,
+      source_kind TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      UNIQUE(account_id, as_of_date, source_kind)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_snapshots_date ON account_snapshots(as_of_date ASC);
+    CREATE INDEX IF NOT EXISTS idx_snapshots_account ON account_snapshots(account_id);
     """)
-    try run("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', '2');")
+    try run("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', '3');")
   }
 
   private func seedDefaultCategoriesIfEmpty() throws {
@@ -880,10 +896,70 @@ public final class SQLiteStore {
     }
   }
 
+  // MARK: - Account Balance Snapshots
+
+  public func fetchAccountSnapshots() throws -> [AccountSnapshot] {
+    let stmt = try prepare("""
+      SELECT id, account_id, as_of_date, balance_cents, cash_cents, investment_cents,
+             source_filename, source_kind, created_at
+      FROM account_snapshots
+      ORDER BY as_of_date ASC, created_at ASC;
+    """)
+    defer { sqlite3_finalize(stmt) }
+    var items: [AccountSnapshot] = []
+    while sqlite3_step(stmt) == SQLITE_ROW {
+      items.append(AccountSnapshot(
+        id: colText(stmt, 0) ?? "",
+        accountId: colText(stmt, 1) ?? "",
+        asOfDate: colText(stmt, 2) ?? "",
+        balanceCents: colInt64(stmt, 3) ?? 0,
+        cashCents: colInt64(stmt, 4),
+        investmentCents: colInt64(stmt, 5),
+        sourceFilename: colText(stmt, 6),
+        sourceKind: SnapshotSourceKind(rawValue: colText(stmt, 7) ?? "") ?? .manual,
+        createdAt: colText(stmt, 8) ?? ""
+      ))
+    }
+    return items
+  }
+
+  public func upsertAccountSnapshot(_ snapshot: AccountSnapshot) throws {
+    try run("""
+      INSERT INTO account_snapshots (
+        id, account_id, as_of_date, balance_cents, cash_cents, investment_cents,
+        source_filename, source_kind, created_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(account_id, as_of_date, source_kind) DO UPDATE SET
+        balance_cents = excluded.balance_cents,
+        cash_cents = excluded.cash_cents,
+        investment_cents = excluded.investment_cents,
+        source_filename = excluded.source_filename,
+        created_at = excluded.created_at;
+    """) { stmt in
+      bindText(stmt, 1, snapshot.id)
+      bindText(stmt, 2, snapshot.accountId)
+      bindText(stmt, 3, snapshot.asOfDate)
+      sqlite3_bind_int64(stmt, 4, snapshot.balanceCents)
+      bindInt64(stmt, 5, snapshot.cashCents)
+      bindInt64(stmt, 6, snapshot.investmentCents)
+      bindText(stmt, 7, snapshot.sourceFilename)
+      bindText(stmt, 8, snapshot.sourceKind.rawValue)
+      bindText(stmt, 9, snapshot.createdAt)
+    }
+  }
+
+  public func deleteAccountSnapshot(id: String) throws {
+    try run("DELETE FROM account_snapshots WHERE id = ?;") { stmt in
+      bindText(stmt, 1, id)
+    }
+  }
+
   // MARK: - Maintenance
 
   public func wipeAllData() throws {
     try inTransaction {
+      try exec("DELETE FROM account_snapshots;")
       try exec("DELETE FROM amazon_items;")
       try exec("DELETE FROM amazon_import_batches;")
       try exec("DELETE FROM transactions;")
