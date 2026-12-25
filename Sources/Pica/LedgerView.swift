@@ -30,7 +30,6 @@ private struct LedgerCacheKey: Equatable {
   let txFingerprint: Int
   let accountFilter: String
   let selectedMonth: String
-  let categoryFilter: String?
   let searchQuery: String
   let sortField: LedgerSortField
   let sortAscending: Bool
@@ -51,7 +50,7 @@ struct LedgerView: View {
     var hasher = Hasher()
     for tx in state.transactions.prefix(20) {
       hasher.combine(tx.id)
-      hasher.combine(tx.categoryId)
+      hasher.combine(tx.cleanMerchant)
       hasher.combine(tx.kind.rawValue)
     }
     hasher.combine(state.transactions.count)
@@ -60,7 +59,6 @@ struct LedgerView: View {
       txFingerprint: hasher.finalize(),
       accountFilter: state.accountFilter,
       selectedMonth: state.selectedMonth,
-      categoryFilter: state.selectedCategoryFilter,
       searchQuery: state.searchQuery,
       sortField: sortField,
       sortAscending: sortAscending
@@ -68,14 +66,7 @@ struct LedgerView: View {
   }
 
   private var hasFilters: Bool {
-    state.selectedCategoryFilter != nil
-      || !state.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-  }
-
-  private var activeCategoryLabel: String {
-    guard let catFilter = state.selectedCategoryFilter else { return "All Categories" }
-    if catFilter == "__uncategorized__" { return "Uncategorized" }
-    return state.categoryMap[catFilter]?.name ?? "Category"
+    !state.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
   var body: some View {
@@ -115,15 +106,13 @@ struct LedgerView: View {
             }
 
             Spacer()
-
-            categoryMenuPill
           }
 
           EditorialRule()
 
           HStack(spacing: 12) {
             EditorialSearchField(
-              placeholder: "Search merchant, bank text, or category…",
+              placeholder: "Search merchant or bank text…",
               text: $state.searchQuery,
               focus: $isSearchFocused,
               accent: EditorialPalette.slateBright
@@ -154,15 +143,6 @@ struct LedgerView: View {
 
           if hasFilters {
             HStack(spacing: 8) {
-              if state.selectedCategoryFilter != nil {
-                EditorialFilterChip(
-                  label: activeCategoryLabel,
-                  accent: AppTheme.neutralAccent,
-                  accentText: EditorialPalette.slateBright
-                ) {
-                  state.selectedCategoryFilter = nil
-                }
-              }
               let q = state.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
               if !q.isEmpty {
                 EditorialFilterChip(
@@ -173,8 +153,7 @@ struct LedgerView: View {
                   state.searchQuery = ""
                 }
               }
-              Button("Reset all") {
-                state.selectedCategoryFilter = nil
+              Button("Clear") {
                 state.searchQuery = ""
               }
               .buttonStyle(.plain)
@@ -189,14 +168,13 @@ struct LedgerView: View {
               Image(systemName: "line.3.horizontal.decrease.circle")
                 .font(.system(size: 28, weight: .light))
                 .foregroundStyle(EditorialPalette.mutedText)
-              Text("No transactions match these filters")
+              Text("No transactions match this search")
                 .font(EditorialType.rowTitle.weight(.semibold))
               EditorialActionPill(
-                title: "Reset filters",
+                title: "Clear search",
                 tint: AppTheme.neutralAccent.opacity(0.18),
                 foreground: EditorialPalette.slateBright
               ) {
-                state.selectedCategoryFilter = nil
                 state.searchQuery = ""
               }
             }
@@ -244,18 +222,9 @@ struct LedgerView: View {
   private func recomputeCache() {
     let q = state.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let base = state.scopedTransactions.filter { tx in
-      if let catFilter = state.selectedCategoryFilter {
-        if catFilter == "__uncategorized__" {
-          if tx.categoryId != nil || tx.kind == .transfer || tx.kind == .ignored { return false }
-        } else if tx.categoryId != catFilter {
-          return false
-        }
-      }
       if !q.isEmpty {
-        let catName = tx.categoryId.flatMap { state.categoryMap[$0]?.name.lowercased() } ?? ""
         return tx.cleanMerchant.lowercased().contains(q)
           || tx.rawDescription.lowercased().contains(q)
-          || catName.contains(q)
       }
       return true
     }
@@ -317,57 +286,16 @@ struct LedgerView: View {
     .accessibilityHidden(true)
   }
 
-  private var categoryMenuPill: some View {
-    EditorialMenuPill(
-      label: activeCategoryLabel,
-      isActive: state.selectedCategoryFilter != nil,
-      activeTint: AppTheme.neutralAccent
-    ) {
-      Button {
-        state.selectedCategoryFilter = nil
-      } label: {
-        HStack {
-          Text("All Categories")
-          if state.selectedCategoryFilter == nil { Image(systemName: "checkmark") }
-        }
-      }
-      Button {
-        state.selectedCategoryFilter = "__uncategorized__"
-      } label: {
-        HStack {
-          Text("Uncategorized")
-          if state.selectedCategoryFilter == "__uncategorized__" { Image(systemName: "checkmark") }
-        }
-      }
-      Divider()
-      ForEach(state.categories) { cat in
-        Button {
-          state.selectedCategoryFilter = cat.id
-        } label: {
-          HStack {
-            Text(cat.name)
-            if state.selectedCategoryFilter == cat.id { Image(systemName: "checkmark") }
-          }
-        }
-      }
-    }
-  }
-
   private func rowView(_ tx: Transaction) -> some View {
     EditorialLedgerRow(
       tx: tx,
-      category: tx.categoryId.flatMap { state.categoryMap[$0] },
       accountName: state.accountMap[tx.accountId]?.name ?? "Account",
-      allCategories: state.categories,
       isExpanded: expandedTxID == tx.id,
       redacted: state.privacyMode,
       onToggle: {
         withAnimation(editorialMotion(.spring(duration: 0.25, bounce: 0.12), reduceMotion: reduceMotion)) {
           expandedTxID = expandedTxID == tx.id ? nil : tx.id
         }
-      },
-      onSelectCategory: { categoryId in
-        state.categorizeTransaction(tx, categoryId: categoryId)
       },
       onChangeKind: { kind in
         var updated = tx
@@ -389,13 +317,10 @@ struct LedgerView: View {
 
 private struct EditorialLedgerRow: View {
   let tx: Transaction
-  let category: PicaCore.Category?
   let accountName: String
-  let allCategories: [PicaCore.Category]
   let isExpanded: Bool
   let redacted: Bool
   let onToggle: () -> Void
-  let onSelectCategory: (String?) -> Void
   let onChangeKind: (TransactionKind) -> Void
   let onCopy: (String, String) -> Void
   let onFilterMerchant: () -> Void
@@ -405,13 +330,12 @@ private struct EditorialLedgerRow: View {
   private var tint: Color {
     if tx.kind == .transfer { return EditorialPalette.slateBright }
     if tx.kind == .ignored { return EditorialPalette.mutedText }
-    if let category { return EditorialPalette.accessibleText(for: category.colorHex) }
     if tx.amountCents > 0 { return EditorialPalette.emeraldText }
     return EditorialPalette.terracottaText
   }
 
   private var symbol: String {
-    EditorialGlyphs.forCategory(category?.name ?? tx.cleanMerchant, kind: tx.kind)
+    EditorialGlyphs.forMerchant(tx.cleanMerchant, kind: tx.kind)
   }
 
   private var amountColor: Color {
@@ -448,23 +372,13 @@ private struct EditorialLedgerRow: View {
                   .padding(.horizontal, 7)
                   .padding(.vertical, 1.5)
                   .background(Capsule().fill(EditorialPalette.subtleFill))
-              } else if let category {
-                HStack(spacing: 5) {
-                  Circle().fill(Color(hex: category.colorHex)).frame(width: 6, height: 6).accessibilityHidden(true)
-                  Text(category.name)
-                }
-                .font(EditorialType.badge)
-                .foregroundStyle(EditorialPalette.accessibleText(for: category.colorHex))
-                .padding(.horizontal, 7.5)
-                .padding(.vertical, 1.5)
-                .background(Capsule().fill(Color(hex: category.colorHex).opacity(0.13)))
-              } else {
-                Text("Uncategorized")
+              } else if tx.kind == .refund {
+                Text("Refund")
                   .font(EditorialType.badge)
-                  .foregroundStyle(EditorialPalette.terracottaText)
-                  .padding(.horizontal, 7.5)
+                  .foregroundStyle(EditorialPalette.emeraldText)
+                  .padding(.horizontal, 7)
                   .padding(.vertical, 1.5)
-                  .background(Capsule().fill(AppTheme.expenseColor.opacity(0.14)))
+                  .background(Capsule().fill(AppTheme.incomeColor.opacity(0.14)))
               }
             }
 
@@ -540,47 +454,6 @@ private struct EditorialLedgerRow: View {
               }
               .buttonStyle(.plain)
               .accessibilityAddTraits(active ? [.isSelected] : [])
-            }
-          }
-
-          if tx.kind != .transfer {
-            ScrollView(.horizontal, showsIndicators: false) {
-              HStack(spacing: 6) {
-                Button {
-                  onSelectCategory(nil)
-                } label: {
-                  Text("None")
-                    .font(EditorialType.badge.weight(tx.categoryId == nil ? .semibold : .medium))
-                    .foregroundStyle(tx.categoryId == nil ? .primary : EditorialPalette.mutedText)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4.5)
-                    .background(Capsule().fill(tx.categoryId == nil ? EditorialPalette.subtleFill.opacity(2) : EditorialPalette.subtleFill))
-                    .overlay(Capsule().strokeBorder(EditorialPalette.hairline, lineWidth: 0.7))
-                }
-                .buttonStyle(.plain)
-
-                ForEach(allCategories) { cat in
-                  let active = tx.categoryId == cat.id
-                  Button {
-                    onSelectCategory(cat.id)
-                  } label: {
-                    HStack(spacing: 5) {
-                      Circle().fill(Color(hex: cat.colorHex)).frame(width: 6, height: 6).accessibilityHidden(true)
-                      Text(cat.name)
-                    }
-                    .font(EditorialType.badge.weight(active ? .semibold : .medium))
-                    .foregroundStyle(active ? EditorialPalette.accessibleText(for: cat.colorHex) : EditorialPalette.mutedText)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4.5)
-                    .background(Capsule().fill(active ? Color(hex: cat.colorHex).opacity(0.20) : EditorialPalette.subtleFill))
-                    .overlay(
-                      Capsule().strokeBorder(active ? Color(hex: cat.colorHex).opacity(0.55) : EditorialPalette.hairline, lineWidth: 0.7)
-                    )
-                  }
-                  .buttonStyle(.plain)
-                  .accessibilityAddTraits(active ? [.isSelected] : [])
-                }
-              }
             }
           }
 

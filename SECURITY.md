@@ -20,4 +20,4 @@ Include as much detail as possible (steps to reproduce, macOS version, Pica vers
 
 ## Privacy & Local Processing
 
-Pica processes all CSV files, rules, categorization, and SQLite storage strictly locally on your Mac. The app is built with zero third-party dependencies, enables App Sandbox, and intentionally omits `com.apple.security.network.client` so macOS enforces offline-only execution.
+Pica processes all CSV files, rules, and SQLite storage strictly locally on your Mac. The app is built with zero third-party dependencies, enables App Sandbox, and intentionally omits `com.apple.security.network.client` so macOS enforces offline-only execution.

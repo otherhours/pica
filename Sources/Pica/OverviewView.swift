@@ -522,7 +522,7 @@ struct OverviewView: View {
                 VStack(alignment: .leading, spacing: 6) {
                   HStack(spacing: 10) {
                     EditorialIconTile(
-                      symbol: EditorialGlyphs.forCategory(item.label),
+                      symbol: EditorialGlyphs.forMerchant(item.label),
                       tint: EditorialPalette.accessibleText(for: item.colorHex),
                       size: 30
                     )

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SQLite3
 import XCTest
 @testable import PicaCore
 
@@ -109,7 +110,6 @@ final class PicaCoreTests: XCTestCase {
       dateFormat: "yyyy-MM-dd",
       descriptionColumn: "Description",
       amountColumn: "Amount",
-      categoryHintColumn: "Category",
       signConvention: .positiveIsOutflow
     )
     let cardOutcome = try LedgerEngine.importCSV(
@@ -122,7 +122,6 @@ final class PicaCoreTests: XCTestCase {
     XCTAssertEqual(cardOutcome.insertedCount, 4)
     let groceries = try store.fetchTransactions().first { $0.rawDescription.contains("TRADER JOE") }
     XCTAssertEqual(groceries?.amountCents, -8_240)
-    XCTAssertEqual(groceries?.categoryId, "cat-groceries")
 
     let payment = try store.fetchTransactions().first { $0.rawDescription.contains("AUTOMATIC PAYMENT") }
     XCTAssertEqual(payment?.amountCents, 12_050)
@@ -210,13 +209,13 @@ final class PicaCoreTests: XCTestCase {
       dedupeKey: "k1"
     )
     let rules: [Rule] = [
-      Rule(priority: 10, matchType: .contains, pattern: "AMZN", amountSignFilter: .inflow, setMerchant: "Amazon Refund"),
-      Rule(priority: 20, matchType: .regex, pattern: "^AMZN\\s+MKTP", setMerchant: "Amazon", setCategoryId: "cat-shopping"),
-      Rule(priority: 30, matchType: .contains, pattern: "AMZN", setMerchant: "Ignored Lower Priority", setCategoryId: "cat-dining"),
+      Rule(priority: 10, matchType: .contains, pattern: "AMZN", amountSignFilter: .inflow, setMerchant: "Amazon Refund", setKind: .refund),
+      Rule(priority: 20, matchType: .regex, pattern: "^AMZN\\s+MKTP", setMerchant: "Amazon", setKind: .expense),
+      Rule(priority: 30, matchType: .contains, pattern: "AMZN", setMerchant: "Ignored Lower Priority", setKind: .ignored),
     ]
     let applied = LedgerEngine.applyRules(to: tx, rules: rules)
     XCTAssertEqual(applied.cleanMerchant, "Amazon")
-    XCTAssertEqual(applied.categoryId, "cat-shopping")
+    XCTAssertEqual(applied.kind, .expense)
   }
 
   func testRecurringDetectionFindsMonthlySubscriptions() throws {
@@ -523,7 +522,6 @@ final class PicaCoreTests: XCTestCase {
     try SampleData.loadInto(store: store)
     let txs = try store.fetchTransactions()
     let accounts = try store.fetchAccounts()
-    let categories = try store.fetchCategories()
     let snapshots = try store.fetchAccountSnapshots()
 
     // Sample data should auto-link checking <-> card payment transfers
@@ -546,13 +544,19 @@ final class PicaCoreTests: XCTestCase {
     XCTAssertNotNil(variance.baselineNetCents)
 
     let flow = LedgerEngine.moneyFlowSummary(
-      transactions: txs, accounts: accounts, categories: categories, yearMonth: nil
+      transactions: txs, accounts: accounts, yearMonth: nil
     )
     XCTAssertGreaterThan(flow.totalInflowCents, 0)
     XCTAssertGreaterThan(flow.totalOutflowCents, 0)
     XCTAssertGreaterThan(flow.internalTransferVolumeCents, 0)
     XCTAssertEqual(flow.transferFlows.count, 1)
     XCTAssertFalse(flow.outflowBuckets.isEmpty)
+
+    let merchants = LedgerEngine.merchantBreakdown(transactions: txs, yearMonth: nil)
+    XCTAssertEqual(merchants.first?.merchant, "Oakwood Apartments")
+    XCTAssertGreaterThan(merchants.count, 1)
+    let totalShare = merchants.reduce(0.0) { $0 + $1.share }
+    XCTAssertEqual(totalShare, 1.0, accuracy: 0.001)
   }
 
   private func makeSyntheticPDF(lines: [String]) -> Data {
@@ -695,5 +699,61 @@ final class PicaCoreTests: XCTestCase {
     XCTAssertEqual(preview.statementDate, "2026-11-30")
     XCTAssertEqual(preview.candidates.first { $0.suggestedKind == .checking }?.amountCents, 949_602)
     XCTAssertEqual(preview.candidates.first { $0.suggestedKind == .savings }?.amountCents, 1_682_352)
+  }
+
+  func testLegacySchemaWithCategoryColumnsAndRuleJSONRemainCompatible() throws {
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let dbURL = tempDir.appendingPathComponent("legacy.sqlite")
+
+    var handle: OpaquePointer?
+    XCTAssertEqual(sqlite3_open(dbURL.path, &handle), SQLITE_OK)
+    let legacySQL = """
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE categories (id TEXT PRIMARY KEY, name TEXT NOT NULL, grp TEXT NOT NULL, color_hex TEXT NOT NULL, monthly_budget_cents INTEGER, is_system INTEGER NOT NULL DEFAULT 0);
+    INSERT INTO categories VALUES ('cat-groceries', 'Groceries', 'essentials', '#3A7D5C', NULL, 1);
+    CREATE TABLE bank_profiles (id TEXT PRIMARY KEY, name TEXT NOT NULL, header_fingerprint TEXT NOT NULL, date_column TEXT NOT NULL, date_format TEXT NOT NULL, description_column TEXT NOT NULL, amount_column TEXT, debit_column TEXT, credit_column TEXT, category_hint_column TEXT, sign_convention TEXT NOT NULL, skip_rows INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, institution TEXT NOT NULL, sign_convention TEXT NOT NULL, profile_id TEXT REFERENCES bank_profiles(id) ON DELETE SET NULL, created_at TEXT NOT NULL);
+    CREATE TABLE import_batches (id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, source_filename TEXT NOT NULL, file_sha256 TEXT NOT NULL, imported_at TEXT NOT NULL, row_count INTEGER NOT NULL, duplicate_count INTEGER NOT NULL, skipped_count INTEGER NOT NULL);
+    CREATE TABLE transactions (id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, import_batch_id TEXT NOT NULL REFERENCES import_batches(id) ON DELETE CASCADE, posted_date TEXT NOT NULL, amount_cents INTEGER NOT NULL, raw_description TEXT NOT NULL, clean_merchant TEXT NOT NULL, category_id TEXT REFERENCES categories(id) ON DELETE SET NULL, kind TEXT NOT NULL, transfer_pair_id TEXT, dedupe_key TEXT NOT NULL UNIQUE, notes TEXT, is_reviewed INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE rules (id TEXT PRIMARY KEY, priority INTEGER NOT NULL, match_type TEXT NOT NULL, pattern TEXT NOT NULL, account_filter TEXT, amount_sign_filter TEXT, set_merchant TEXT, set_category_id TEXT REFERENCES categories(id) ON DELETE SET NULL, set_kind TEXT);
+    INSERT INTO accounts VALUES ('acc-1', 'Legacy Checking', 'checking', 'Bank', 'positiveIsInflow', NULL, '2026-01-01T00:00:00Z');
+    INSERT INTO import_batches VALUES ('b-1', 'acc-1', 'old.csv', 'sha', '2026-01-01T00:00:00Z', 1, 0, 0);
+    INSERT INTO transactions VALUES ('tx-1', 'acc-1', 'b-1', '2026-01-02', -4250, 'TRADER JOE', 'Trader Joe''s', 'cat-groceries', 'expense', NULL, 'dk-1', NULL, 0);
+    INSERT INTO rules VALUES ('r-1', 50, 'contains', 'TRADER JOE', NULL, NULL, 'Trader Joe''s', 'cat-groceries', 'expense');
+    """
+    XCTAssertEqual(sqlite3_exec(handle, legacySQL, nil, nil, nil), SQLITE_OK)
+    sqlite3_close(handle)
+
+    let store = try SQLiteStore(url: dbURL)
+    XCTAssertEqual(try store.fetchTransactions().count, 1)
+    XCTAssertEqual(try store.fetchRules().first?.setMerchant, "Trader Joe's")
+
+    let oldRuleJSON = Data(#"[{"id":"r-2","priority":50,"matchType":"contains","pattern":"COFFEE","setMerchant":"Coffee Shop","setCategoryId":"cat-dining","setKind":"expense"}]"#.utf8)
+    XCTAssertEqual(try store.importRulesJSON(oldRuleJSON), 1)
+    XCTAssertEqual(try store.fetchRules().count, 2)
+
+    let profile = BankProfile(
+      name: "New Profile",
+      headerFingerprint: "fp-1",
+      dateColumn: "Date",
+      descriptionColumn: "Description",
+      amountColumn: "Amount"
+    )
+    try store.upsertBankProfile(profile)
+    XCTAssertEqual(try store.fetchBankProfiles().count, 1)
+
+    let imported = try LedgerEngine.importCSV(
+      data: Data("Date,Description,Amount\n2026-01-03,COFFEE SHOP,-5.00".utf8),
+      sourceFilename: "jan.csv",
+      account: try XCTUnwrap(try store.fetchAccounts().first),
+      profile: profile,
+      store: store
+    )
+    XCTAssertEqual(imported.insertedCount, 1)
+    XCTAssertEqual(try store.fetchTransactions().count, 2)
+    try store.wipeAllData()
+    XCTAssertTrue(try store.fetchTransactions().isEmpty)
   }
 }

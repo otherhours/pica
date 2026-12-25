@@ -8,7 +8,7 @@
   A local-only macOS 26+ (Apple Silicon) personal finance CSV visualizer built with SwiftUI, Swift Charts, and SQLite — <strong>zero third-party dependencies</strong>, <strong>zero bank logins</strong>, and <strong>kernel-enforced offline execution</strong>.
 </p>
 
-Named after *Pica pica* (the Eurasian magpie — collector of shiny things) and the classic typographic unit of measure. Drop bank CSV exports or Amazon history CSVs into the window, review uncategorized transactions and internal transfers in seconds, and explore cash flow, spending mix, recurring bills, and purchase history strictly on your Mac.
+Named after *Pica pica* (the Eurasian magpie — collector of shiny things) and the classic typographic unit of measure. Drop bank CSV exports or Amazon history CSVs into the window, link internal transfers in seconds, and explore cash flow, spending by merchant, recurring bills, and purchase history strictly on your Mac.
 
 ## Download & Install
 
@@ -34,8 +34,8 @@ Releases are **ad-hoc signed** rather than notarized by Apple, so macOS Gatekeep
 - **Bring your own bank CSV** — drag-and-drop import with RFC-4180 parsing (quoted commas, escaped quotes, CRLF, BOM stripping, UTF-8/Windows-1252/Latin-1 fallback), leading-row skipping, split Debit/Credit or single signed Amount columns, and live normalized preview.
 - **Saved bank format profiles** — header-fingerprinted column mappings auto-match future exports from the same bank.
 - **Occurrence-indexed deduplication** — safely drop overlapping exports without double-counting (plus a SHA-256 exact-file guard), while keeping legitimate identical same-day charges (like two `$5.00` coffees) intact.
-- **Fast Triage & Transfer Matching** — single-card uncategorized review queue with one-click rule creation (`contains`, `startsWith`, `regex`), plus automatic detection of equal-and-opposite internal transfers across accounts.
-- **Cash flow, spending mix & recurring bills** — native Swift Charts, sortable ledger with inline category pickers, and immutable raw bank descriptions.
+- **Merchant Rules & Transfer Matching** — clean up noisy bank text or mark transaction types with reusable rules (`contains`, `startsWith`, `regex`), plus automatic detection of equal-and-opposite internal transfers across accounts.
+- **Cash flow, spending by merchant & recurring bills** — native Swift Charts, sortable ledger with inline type pickers, and immutable raw bank descriptions.
 - **Try without real data** — built-in **Load Sample Data** loads six months of fictional bank transactions.
 
 ### Amazon History Explorer
@@ -45,7 +45,7 @@ Releases are **ad-hoc signed** rather than notarized by Apple, so macOS Gatekeep
 
 ### Everyday Controls
 - **Privacy Mode (`⌘P`)** — masks every dollar figure across cards, charts, and tables for screenshots or screen-sharing.
-- **Undo & portability** — undo individual import batches, export/import categorization rules as JSON, reveal the data folder in Finder, or wipe all local data.
+- **Undo & portability** — undo individual import batches, export/import merchant rules as JSON, reveal the data folder in Finder, or wipe all local data.
 
 ## Trust & Privacy Design
 
@@ -70,7 +70,7 @@ Pica is a Swift Package Manager project with two products declared in [`Package.
 - **`PicaCore` (library)** — headless parsing, normalization, deduplication, rule matching, transfer/recurring detection, Amazon history analysis, and SQLite persistence (`Sources/PicaCore/`).
 - **`Pica` (macOS executable)** — SwiftUI & Swift Charts desktop interface (`Sources/Pica/`).
 
-Core tables in `ledger.sqlite`: `schema_meta`, `categories`, `bank_profiles`, `accounts`, `import_batches`, `transactions`, `rules`, `amazon_import_batches`, and `amazon_items`.
+Core tables in `ledger.sqlite`: `schema_meta`, `bank_profiles`, `accounts`, `import_batches`, `transactions`, `rules`, `amazon_import_batches`, `amazon_items`, and `account_snapshots`.
 
 ## Build & Test
 

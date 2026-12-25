@@ -42,7 +42,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     case .recurring: return "Recurring"
     case .amazon: return "Amazon"
     case .ledger: return "Ledger"
-    case .triage: return "Triage"
+    case .triage: return "Transfers"
     case .settings: return "Rules & Imports"
     }
   }
@@ -56,7 +56,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     case .recurring: return "repeat"
     case .amazon: return "shippingbox"
     case .ledger: return "list.bullet.rectangle"
-    case .triage: return "tray.full"
+    case .triage: return "arrow.left.arrow.right"
     case .settings: return "slider.horizontal.3"
     }
   }
@@ -98,13 +98,11 @@ final class AppState {
   var selectedSection: SidebarSection = .overview
   var selectedYear: String = "" // "" means All Years
   var selectedMonth: String = "" // "" means All Months
-  var selectedCategoryFilter: String? = nil
   var searchQuery: String = ""
   var accountFilter: String = "" // "" means All Accounts
   var privacyMode: Bool = false
 
   var accounts: [Account] = []
-  var categories: [Category] = []
   var transactions: [Transaction] = []
   var rules: [Rule] = []
   var batches: [ImportBatch] = []
@@ -151,7 +149,6 @@ final class AppState {
     guard let store else { return }
     do {
       accounts = try store.fetchAccounts()
-      categories = try store.fetchCategories()
       transactions = try store.fetchTransactions()
       rules = try store.fetchRules()
       batches = try store.fetchImportBatches()
@@ -243,7 +240,6 @@ final class AppState {
     LedgerEngine.moneyFlowSummary(
       transactions: accountFilteredTransactions,
       accounts: accounts,
-      categories: categories,
       yearMonth: selectedMonth.isEmpty ? nil : selectedMonth
     )
   }
@@ -282,10 +278,9 @@ final class AppState {
     return Double(netCashFlowCents) / Double(totalIncomeCents)
   }
 
-  var categoryBreakdown: [CategorySpend] {
-    LedgerEngine.categoryBreakdown(
+  var merchantBreakdown: [MerchantSpend] {
+    LedgerEngine.merchantBreakdown(
       transactions: accountFilteredTransactions,
-      categories: categories,
       yearMonth: selectedMonth.isEmpty ? nil : selectedMonth
     )
   }
@@ -297,20 +292,6 @@ final class AppState {
   var transferCandidates: [TransferCandidate] {
     LedgerEngine.detectTransferCandidates(transactions: transactions)
       .filter { !dismissedTransferPairIds.contains($0.id) }
-  }
-
-  var uncategorizedTransactions: [Transaction] {
-    transactions.filter { tx in
-      tx.categoryId == nil && tx.kind != .transfer && tx.kind != .ignored
-    }
-  }
-
-  var triageBadgeCount: Int {
-    transferCandidates.count + uncategorizedTransactions.count
-  }
-
-  var categoryMap: [String: Category] {
-    Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
   }
 
   var accountMap: [String: Account] {
@@ -639,45 +620,6 @@ final class AppState {
     }
   }
 
-  func categorizeTransaction(
-    _ tx: Transaction,
-    categoryId: String?,
-    merchantOverride: String? = nil,
-    createRulePattern: String? = nil
-  ) {
-    guard let store else { return }
-    do {
-      var updated = tx
-      updated.categoryId = categoryId
-      updated.isReviewed = true
-      if let merchant = merchantOverride?.trimmingCharacters(in: .whitespacesAndNewlines), !merchant.isEmpty {
-        updated.cleanMerchant = merchant
-      }
-      try store.updateTransaction(updated)
-
-      if let pattern = createRulePattern?.trimmingCharacters(in: .whitespacesAndNewlines),
-         !pattern.isEmpty,
-         let categoryId {
-        let rule = Rule(
-          priority: 50,
-          matchType: .contains,
-          pattern: pattern,
-          setMerchant: merchantOverride?.isEmpty == false ? merchantOverride : updated.cleanMerchant,
-          setCategoryId: categoryId
-        )
-        try store.upsertRule(rule)
-        // Re-apply immediately to matching uncategorized rows
-        let current = try store.fetchTransactions()
-        for changed in LedgerEngine.reapplyRules(transactions: current, rules: try store.fetchRules()) {
-          try store.updateTransaction(changed)
-        }
-      }
-      reload()
-    } catch {
-      errorMessage = error.localizedDescription
-    }
-  }
-
   func ignoreTransaction(_ tx: Transaction) {
     var updated = tx
     updated.kind = .ignored
@@ -847,7 +789,6 @@ final class AppState {
       dismissedTransferPairIds.removeAll()
       selectedYear = ""
       selectedMonth = ""
-      selectedCategoryFilter = nil
       accountFilter = ""
       reload()
       showToast("All local data wiped.")

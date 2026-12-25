@@ -163,7 +163,6 @@ public enum LedgerEngine {
 
     let existingKeys = try store.existingDedupeKeys()
     let rules = try store.fetchRules()
-    let categories = try store.fetchCategories()
     let batchId = UUID().uuidString
 
     var occurrenceCounter: [String: Int] = [:]
@@ -228,24 +227,12 @@ public enum LedgerEngine {
         amountCents: normalizedCents,
         rawDescription: rawDesc,
         cleanMerchant: cleanMerchantName(rawDesc),
-        categoryId: nil,
         kind: normalizedCents < 0 ? .expense : .income,
         dedupeKey: key
       )
 
-      // Apply user rules (first match wins per field), else fall back softly to built-in offline keywords?
-      // Actually: apply only user rules first, and if no category matched, keep nil for fast triage OR
-      // optionally match bank category hint column if it exactly matches a category name.
+      // Apply user rules (first match wins per field).
       tx = applyRules(to: tx, rules: rules)
-
-      if tx.categoryId == nil, let hintCol = profile.categoryHintColumn, let hintIdx = headerIndex[hintCol] {
-        let hint = cell(hintIdx).lowercased()
-        if !hint.isEmpty {
-          if let matchedCat = categories.first(where: { $0.name.lowercased() == hint }) {
-            tx.categoryId = matchedCat.id
-          }
-        }
-      }
 
       prepared.append(tx)
     }
@@ -316,7 +303,6 @@ public enum LedgerEngine {
     }
 
     var merchantLocked = false
-    var categoryLocked = false
     var kindLocked = false
 
     for rule in sorted {
@@ -335,15 +321,11 @@ public enum LedgerEngine {
         tx.cleanMerchant = m
         merchantLocked = true
       }
-      if !categoryLocked, let c = rule.setCategoryId, !c.isEmpty {
-        tx.categoryId = c
-        categoryLocked = true
-      }
       if !kindLocked, let k = rule.setKind {
         tx.kind = k
         kindLocked = true
       }
-      if merchantLocked && categoryLocked && kindLocked {
+      if merchantLocked && kindLocked {
         break
       }
     }
@@ -511,8 +493,7 @@ public enum LedgerEngine {
         cadence: matchedCadence,
         occurrences: sorted.count,
         lastDate: last.postedDate,
-        nextExpectedDate: DateHelpers.addDays(last.postedDate, expectedDays),
-        categoryId: last.categoryId
+        nextExpectedDate: DateHelpers.addDays(last.postedDate, expectedDays)
       ))
     }
 
@@ -551,11 +532,17 @@ public enum LedgerEngine {
     }
   }
 
-  public static func categoryBreakdown(
+  private static let merchantPalette: [String] = [
+    "#C85A32", "#4F6D7A", "#3A7D5C", "#5B8FA8", "#7A6F9B",
+    "#D97736", "#2A9D8F", "#C06C84", "#6D597A", "#E09F3E",
+    "#3D5A80", "#B54848",
+  ]
+
+  public static func merchantBreakdown(
     transactions: [Transaction],
-    categories: [Category],
-    yearMonth: String? = nil
-  ) -> [CategorySpend] {
+    yearMonth: String? = nil,
+    maxMerchants: Int = 11
+  ) -> [MerchantSpend] {
     let filtered = transactions.filter { tx in
       guard tx.kind == .expense && tx.amountCents < 0 else { return false }
       if let yearMonth, !yearMonth.isEmpty {
@@ -564,13 +551,12 @@ public enum LedgerEngine {
       return true
     }
 
-    let categoryMap = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
-    var totals: [String: (cents: Int64, count: Int)] = [:]
+    var totals: [String: (display: String, cents: Int64, count: Int)] = [:]
     var grandTotal: Int64 = 0
 
     for tx in filtered {
-      let key = tx.categoryId ?? "__uncategorized__"
-      var entry = totals[key, default: (0, 0)]
+      let key = tx.cleanMerchant.lowercased()
+      var entry = totals[key, default: (tx.cleanMerchant, 0, 0)]
       let mag = abs(tx.amountCents)
       entry.cents += mag
       entry.count += 1
@@ -578,17 +564,42 @@ public enum LedgerEngine {
       grandTotal += mag
     }
 
-    return totals.map { key, value in
-      let cat = key == "__uncategorized__" ? nil : categoryMap[key]
-      let share = grandTotal > 0 ? Double(value.cents) / Double(grandTotal) : 0
-      return CategorySpend(
-        category: cat,
+    let sorted = totals.values.sorted { $0.cents > $1.cents }
+    if sorted.count <= maxMerchants {
+      return sorted.enumerated().map { idx, value in
+        MerchantSpend(
+          merchant: value.display,
+          amountCents: value.cents,
+          transactionCount: value.count,
+          share: grandTotal > 0 ? Double(value.cents) / Double(grandTotal) : 0,
+          colorHex: merchantPalette[idx % merchantPalette.count]
+        )
+      }
+    }
+
+    let top = sorted.prefix(maxMerchants)
+    let rest = sorted.dropFirst(maxMerchants)
+    var items = top.enumerated().map { idx, value in
+      MerchantSpend(
+        merchant: value.display,
         amountCents: value.cents,
         transactionCount: value.count,
-        share: share
+        share: grandTotal > 0 ? Double(value.cents) / Double(grandTotal) : 0,
+        colorHex: merchantPalette[idx % merchantPalette.count]
       )
     }
-    .sorted { $0.amountCents > $1.amountCents }
+    let otherCents = rest.reduce(Int64(0)) { $0 + $1.cents }
+    let otherCount = rest.reduce(0) { $0 + $1.count }
+    if otherCents > 0 {
+      items.append(MerchantSpend(
+        merchant: "Other Merchants",
+        amountCents: otherCents,
+        transactionCount: otherCount,
+        share: grandTotal > 0 ? Double(otherCents) / Double(grandTotal) : 0,
+        colorHex: "#8E8E93"
+      ))
+    }
+    return items
   }
 
   public static func availableMonths(transactions: [Transaction]) -> [String] {
@@ -697,16 +708,13 @@ public enum LedgerEngine {
     )
   }
 
-  /// Builds a high-level money flow model (Sources -> Accounts -> Outflow Buckets + Internal Transfers)
-  /// that remains useful even when zero transactions are categorized.
+  /// Builds a high-level money flow model (Sources -> Accounts -> Outflow Buckets + Internal Transfers).
   public static func moneyFlowSummary(
     transactions: [Transaction],
     accounts: [Account],
-    categories: [Category],
     yearMonth: String? = nil
   ) -> MoneyFlowSummary {
     let accountMap = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0) })
-    let categoryMap = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
 
     let scoped = transactions.filter { tx in
       guard tx.kind != .ignored else { return false }
@@ -751,19 +759,10 @@ public enum LedgerEngine {
       } else if tx.kind == .expense && tx.amountCents < 0 {
         let mag = abs(tx.amountCents)
         totalOut += mag
-        let bucketKey: String
-        let label: String
-        let hex: String
-        if let catId = tx.categoryId, let cat = categoryMap[catId] {
-          bucketKey = "cat:\(cat.id)"
-          label = cat.name
-          hex = cat.colorHex
-        } else {
-          let acct = accountMap[tx.accountId]
-          bucketKey = "acct:\(tx.accountId)"
-          label = acct.map { "\($0.name) Outflows" } ?? "Uncategorized Outflows"
-          hex = acct?.kind == .credit ? "#C85A32" : "#6D7A8A"
-        }
+        let acct = accountMap[tx.accountId]
+        let bucketKey = "acct:\(tx.accountId)"
+        let label = acct.map { "\($0.name) Outflows" } ?? "Account Outflows"
+        let hex = acct?.kind == .credit ? "#C85A32" : "#6D7A8A"
         var b = outflowByBucket[bucketKey, default: (label, hex, 0, 0)]
         b.cents += mag
         b.count += 1

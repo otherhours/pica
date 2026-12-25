@@ -11,7 +11,7 @@ macos
 ## Users
 
 - **Primary:** The author (personal finance tracking on macOS) and privacy-conscious Mac users who discover Pica via open-source GitHub releases.
-- **Situation & job:** Importing exported bank CSVs and retailer transaction histories (such as Amazon) into a local desktop app to understand cash flow, spending categories, recurring bills, and purchase history — without connecting bank logins or sending financial data to third-party services.
+- **Situation & job:** Importing exported bank CSVs and retailer transaction histories (such as Amazon) into a local desktop app to understand cash flow, top merchants, recurring bills, and purchase history — without connecting bank logins or sending financial data to third-party services.
 
 ## Product Purpose
 
@@ -31,13 +31,13 @@ A local-only personal finance visualizer whose privacy claims are enforced struc
 - **Real materials & workflows:**
   - Bank CSV exports (RFC-4180, single signed Amount or split Debit/Credit columns, leading skip rows, overlapping multi-month windows, header-fingerprinted saved bank profiles).
   - Amazon Transactions CSV exports (itemized lines vs. order-level summaries automatically collapsed, `$0` promotional rows hidden by default, shipping addresses, stored isolated from bank totals).
-  - JSON export/import of categorization rules, undoable import batches, filtered CSV export from the Amazon view, and Wipe All Data.
+  - JSON export/import of merchant rules, undoable import batches, filtered CSV export from the Amazon view, and Wipe All Data.
   - Screen-sharing / screenshot workflow supported by Privacy Mode (`⌘P`), which redacts dollar amounts everywhere.
   - Core keyboard shortcuts: `⌘I` (Import CSV), `⌘P` (Privacy Mode), `⌘R` (Refresh Ledger), `⇧⌘D` (Reveal Data Folder), `⌘F` (Search), `Esc` (Dismiss/Clear).
 
 ## Capabilities and Constraints
 
-- **In scope today:** Bank CSV import and column mapping, occurrence-indexed deduplication, internal transfer matching, single-card triage queue with rule creation (`contains`, `startsWith`, `regex`), monthly cash flow overview, category spending mix, recurring bill detection, full bank ledger with inline editing, isolated Amazon transaction history explorer (items & grouped orders, annual/monthly charts, address/city breakdown, CSV export), and local rules/accounts/import management.
+- **In scope today:** Bank CSV import and column mapping, occurrence-indexed deduplication, internal transfer matching and review, reusable merchant rules (`contains`, `startsWith`, `regex`), monthly cash flow overview, spending by merchant, recurring bill detection, full bank ledger with inline type editing, isolated Amazon transaction history explorer (items & grouped orders, annual/monthly charts, address/city breakdown, CSV export), and local rules/accounts/import management.
 - **Explicitly out of scope:** Budgeting goals, cloud sync, bank aggregator logins, and third-party dependencies.
 - **Planned future direction:** Additional isolated retailer histories (e.g., Target, Costco) and more local-only exports (investments, net worth, tax/receipt summaries).
 - **Hard invariants:**
@@ -65,7 +65,7 @@ A local-only personal finance visualizer whose privacy claims are enforced struc
 
 1. **Provably local, never "trust us."** Privacy lives in sandbox entitlements, zero dependencies, and an inspectable SQLite file.
 2. **Never double-count, never lose the source.** Overlapping exports, internal transfers, and retailer histories reconcile cleanly while raw source text stays immutable.
-3. **Clear observation over budgeting guilt.** Surface cash flow, category mix, recurring bills, and purchase history without imposing budget goals.
+3. **Clear observation over budgeting guilt.** Surface cash flow, top merchants, recurring bills, and purchase history without imposing budget goals or manual tagging chores.
 4. **Comfortable desktop legibility.** Favor readable macOS text sizes, strong dark/light contrast, and keyboard shortcuts over dense micro-type.
 5. **One mascot, zero identity drift.** Let the magpie Dock icon stand alone; keep in-app branding to the `pica •` wordmark.
 

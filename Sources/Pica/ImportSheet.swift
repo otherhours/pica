@@ -20,7 +20,6 @@ struct ImportSheet: View {
   @State private var amountColumn: String = ""
   @State private var debitColumn: String = ""
   @State private var creditColumn: String = ""
-  @State private var categoryHintColumn: String = ""
   @State private var signConvention: SignConvention = .positiveIsInflow
   @State private var saveProfile: Bool = true
 
@@ -227,30 +226,6 @@ struct ImportSheet: View {
                   .padding(.leading, 140)
               }
             }
-
-            fieldRow("Category hint") {
-              EditorialMenuPill(label: categoryHintColumn.isEmpty ? "None" : categoryHintColumn) {
-                Button {
-                  categoryHintColumn = ""
-                } label: {
-                  HStack {
-                    Text("None")
-                    if categoryHintColumn.isEmpty { Image(systemName: "checkmark") }
-                  }
-                }
-                Divider()
-                ForEach(headers, id: \.self) { h in
-                  Button {
-                    categoryHintColumn = h
-                  } label: {
-                    HStack {
-                      Text(h)
-                      if categoryHintColumn == h { Image(systemName: "checkmark") }
-                    }
-                  }
-                }
-              }
-            }
           }
 
           EditorialRule()
@@ -440,7 +415,6 @@ struct ImportSheet: View {
       useSplitColumns = false
       amountColumn = suggested.amountColumn ?? headers.last ?? ""
     }
-    categoryHintColumn = suggested.categoryHintColumn ?? ""
     if effectiveAccountKind == .credit {
       signConvention = .positiveIsOutflow
     } else {
@@ -501,7 +475,6 @@ struct ImportSheet: View {
       amountColumn: useSplitColumns ? nil : amountColumn,
       debitColumn: useSplitColumns ? debitColumn : nil,
       creditColumn: useSplitColumns ? creditColumn : nil,
-      categoryHintColumn: categoryHintColumn.isEmpty ? nil : categoryHintColumn,
       signConvention: signConvention,
       skipRows: skipRows
     )
