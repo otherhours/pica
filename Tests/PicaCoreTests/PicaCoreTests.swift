@@ -316,8 +316,116 @@ final class PicaCoreTests: XCTestCase {
       "305 Shoremont Dr, Charleston, SC 29492"
     )
     XCTAssertEqual(
+      AmazonHistoryEngine.shortPlaceLabel("Alex Rivera 100 SHOREMONT DR UNIT A CHARLESTON SC 29492-8745 United States"),
+      "Alex Rivera 100 SHOREMONT DR UNIT A CHARLESTON SC 29492"
+    )
+    XCTAssertEqual(
       AmazonHistoryEngine.shortTitle("Purple Harmony Pillow | The Greatest Pillow Ever Invented, Hex Grid, No Pressure Support"),
       "Purple Harmony Pillow"
     )
+
+    // City extraction across legacy comma-separated and new comma-free Order History addresses
+    XCTAssertEqual(
+      AmazonHistoryEngine.cityLabel(for: "305 Shoremont Dr, Charleston, SC 29492-8744, United States"),
+      "Charleston, SC"
+    )
+    XCTAssertEqual(
+      AmazonHistoryEngine.cityLabel(for: "Alex Rivera 200 OAKWOOD CT 02000 TRAVELERS REST SC 29690-1969 United States"),
+      "Travelers Rest, SC"
+    )
+    XCTAssertEqual(
+      AmazonHistoryEngine.cityLabel(for: "Sam Jordan 300 MAPLE RD SPRINGFIELD SOUTH CAROLINA 29000-1234 United States"),
+      "Springfield, SC"
+    )
+    XCTAssertEqual(
+      AmazonHistoryEngine.cityLabel(for: "A R 400 RIVER VIEW DR APT 448 GREENVILLE SC 29601-1876 United States"),
+      "Greenville, SC"
+    )
+    XCTAssertEqual(
+      AmazonHistoryEngine.cityLabel(for: "Pat Lee 500 DULUTH HWY APT 5206 DULUTH GA 30096-3447 United States"),
+      "Duluth, GA"
+    )
+    XCTAssertEqual(
+      AmazonHistoryEngine.cityLabel(for: "Jordan Doe 600 Main Street Springfield South Carolina 29000 United States"),
+      "Springfield, SC"
+    )
+    XCTAssertEqual(
+      AmazonHistoryEngine.cityLabel(for: "Not Available"),
+      "No address recorded"
+    )
+  }
+
+  func testAmazonOrderHistoryFormatParsingAndBackfill() throws {
+    let store = try SQLiteStore(url: nil)
+    let orderHistoryHeaders = [
+      "ASIN", "Billing Address", "Carrier Name & Tracking Number", "Currency", "Department",
+      "Gift Message", "Gift Recipient Contact", "Gift Sender Name", "Item Serial Number",
+      "Order Date", "Order ID", "Order Status", "Original Quantity", "Payment Method Type",
+      "Product Condition", "Product Name", "Purchase Order Number", "Ship Date",
+      "Shipment Item Subtotal", "Shipment Item Subtotal Tax", "Shipment Status",
+      "Shipping Address", "Shipping Charge", "Total Amount", "Total Discounts",
+      "Unit Price", "Unit Price Tax", "Website",
+    ]
+    XCTAssertEqual(AmazonHistoryEngine.detectFormat(headers: orderHistoryHeaders), .orderHistory)
+    XCTAssertTrue(AmazonHistoryEngine.isAmazonHistoryCSV(headers: orderHistoryHeaders))
+
+    // Seed a legacy summary-only row for an order that will be itemized by the new Order History import.
+    let legacySummaryCSV = """
+    Transaction,Amount,Created,Date,Hidden,Original Quantity,Place,Transaction ID
+    "Legacy Summary",$96.02,"January 15, 2023 12:00 PM","January 14, 2023 3:20 PM (EST)",No,,,114-0000001-0000001-LINE-01
+    """
+    let legacyOutcome = try AmazonHistoryEngine.importCSV(
+      data: Data(legacySummaryCSV.utf8),
+      sourceFilename: "legacy.csv",
+      store: store
+    )
+    XCTAssertEqual(legacyOutcome.insertedCount, 1)
+
+    let orderHistoryCSV = """
+    ASIN,"Billing Address","Carrier Name & Tracking Number",Currency,Department,"Gift Message","Gift Recipient Contact","Gift Sender Name","Item Serial Number","Order Date","Order ID","Order Status","Original Quantity","Payment Method Type","Product Condition","Product Name","Purchase Order Number","Ship Date","Shipment Item Subtotal","Shipment Item Subtotal Tax","Shipment Status","Shipping Address","Shipping Charge","Total Amount","Total Discounts","Unit Price","Unit Price Tax",Website
+    B008L0AI3U,"Alex Rivera 100 Elm St Town SC 29000 United States","AMZN_US(TBA1)",USD,"Health and Beauty","Not Available","Not Available","Not Available","Not Available",2023-01-14T20:20:22Z,114-0000001-0000001,Closed,1,"Visa - 1234",New,"Wax Beads 8.8"" Bag","Not Applicable",2023-01-19T03:01:07Z,91.78,4.24,Shipped,"Alex Rivera 100 SHOREMONT DR UNIT A CHARLESTON SC 29492-8745 United States",0,43.19,0,39.99,3.2,Amazon.com
+    B0B193Y337,"Alex Rivera 100 Elm St Town SC 29000 United States","AMZN_US(TBA1)",USD,"Not Available","Not Available","Not Available","Not Available","Not Available",2023-01-14T20:20:22Z,114-0000001-0000001,Closed,1,"Visa - 1234",New,"Coffee Pods Variety Pack","Not Applicable",2023-01-19T03:01:07Z,91.78,4.24,Shipped,"Alex Rivera 100 SHOREMONT DR UNIT A CHARLESTON SC 29492-8745 United States",0,52.83,0,51.79,1.04,Amazon.com
+    B06XSH2QTJ,"Alex Rivera 100 Elm St Town SC 29000 United States","AMZN_US(TBA2)",USD,"Health and Beauty","Not Available","Not Available","Not Available","Not Available",2026-07-13T13:06:33.169Z,112-0000002-0000002,Closed,1,"Visa - 1234",New,"Discounted Robot Vacuum","Not Applicable",2026-07-13T23:31:26.363Z,"1,359.15",0,Shipped,"Alex Rivera 200 OAKWOOD CT 02000 TRAVELERS REST SC 29690-1969 United States",0,"1,239.14","'-120.01'","1,359.15",0,Amazon.com
+    B00CANCEL1,"Alex Rivera 100 Elm St Town SC 29000 United States","Not Available",USD,Paperback,"Not Available","Not Available","Not Available","Not Available",2016-01-05T16:46:20Z,107-0000003-0000003,Cancelled,0,"Discover - 0000",Used,"Cancelled Book With Amount","Not Applicable","Not Available","Not Available","Not Available","Not Available","Alex Rivera 700 MARKET ST APT A CHARLESTON SC 29401-1752 United States",0,5,0,5,0,Amazon.com
+    B00UNSHIP1,"Alex Rivera 100 Elm St Town SC 29000 United States","Not Available",USD,Grocery,"Not Available","Not Available","Not Available","Not Available",2025-05-01T12:00:00Z,112-0000004-0000004,Closed,0,"Visa - 1234",New,"Unshipped Zero Qty Item","Not Applicable","Not Available","Not Available","Not Available","Not Available","Alex Rivera 100 Elm St Town SC 29000 United States",0,0,0,18.59,0,Amazon.com
+    B00FREEBIE,"Alex Rivera 100 Elm St Town SC 29000 United States","AMZN_US(TBA3)",USD,"Not Available","Not Available","Not Available","Not Available","Not Available",2025-08-04T12:00:00Z,112-0000005-0000005,Closed,1,"Visa - 1234",New,"Kindle Unlimited","Not Applicable",2025-08-04T12:00:00Z,0,0,Shipped,"Not Available",0,0,0,0,0,Amazon.com
+    B00SPLIT01,"Alex Rivera 100 Elm St Town SC 29000 United States","USPS(1) and USPS(2)",USD,Grocery,"Not Available","Not Available","Not Available","Not Available",2024-09-14T12:00:00Z,111-0000006-0000006,Closed,2,"Visa - 1234",New,"Split Shipment Chai Latte","Not Applicable","2024-09-15T06:13:31.739Z and 2024-09-14T23:33:18.699Z",29.98,0,"Shipped and Shipped","Alex Rivera 100 Elm St Town SC 29000 United States",0,29.98,0,14.99,0,Amazon.com
+    B00DUPASIN,"Alex Rivera 100 Elm St Town SC 29000 United States","AMZN_US(TBA4)",USD,Grocery,"Not Available","Not Available","Not Available","Not Available",2024-10-01T12:00:00Z,111-9999999-1111111,Closed,1,"Visa - 1234",New,"Duplicate ASIN Line","Not Applicable",2024-10-02T00:00:00Z,10,0,Shipped,"Alex Rivera 100 Elm St Town SC 29000 United States",0,10,0,10,0,Amazon.com
+    B00DUPASIN,"Alex Rivera 100 Elm St Town SC 29000 United States","AMZN_US(TBA5)",USD,Grocery,"Not Available","Not Available","Not Available","Not Available",2024-10-01T12:00:00Z,111-9999999-1111111,Closed,1,"Visa - 1234",New,"Duplicate ASIN Line","Not Applicable",2024-10-03T00:00:00Z,10,0,Shipped,"Alex Rivera 100 Elm St Town SC 29000 United States",0,10,0,10,0,Amazon.com
+    """
+    let data = Data(orderHistoryCSV.utf8)
+    let preview = try AmazonHistoryEngine.previewCSV(data: data, sourceFilename: "Order History.csv")
+    XCTAssertEqual(preview.totalRows, 9)
+    XCTAssertEqual(preview.itemizedRowCount, 7)
+    XCTAssertEqual(preview.skippedCount, 2) // Cancelled non-zero + closed unshipped zero-qty
+    XCTAssertEqual(preview.zeroAmountCount, 1) // Kindle Unlimited (shipped $0.00)
+    XCTAssertEqual(preview.uniqueOrderCount, 5)
+    XCTAssertEqual(preview.estimatedTotalCents, 138_514) // 43.19 + 52.83 + 1239.14 + 29.98 + 10 + 10
+    XCTAssertEqual(preview.dateRangeStart, "2023-01-14")
+    XCTAssertEqual(preview.dateRangeEnd, "2026-07-13")
+
+    let outcome = try AmazonHistoryEngine.importCSV(data: data, sourceFilename: "Order History.csv", store: store)
+    XCTAssertFalse(outcome.alreadyImportedFile)
+    XCTAssertEqual(outcome.insertedCount, 7)
+    XCTAssertEqual(outcome.collapsedSummaryCount, 1) // Replaced legacy summary row for 114-0000001-0000001
+    XCTAssertEqual(outcome.skippedCount, 2)
+
+    let allItems = try store.fetchAmazonItems()
+    XCTAssertEqual(allItems.count, 7)
+    let legacyOrderItems = allItems.filter { $0.orderId == "114-0000001-0000001" }
+    XCTAssertEqual(legacyOrderItems.count, 2)
+    XCTAssertTrue(legacyOrderItems.allSatisfy { !$0.isSummary })
+    XCTAssertTrue(legacyOrderItems.contains { $0.title == "Wax Beads 8.8\" Bag" })
+
+    let freebie = allItems.first { $0.orderId == "112-0000005-0000005" }
+    XCTAssertNil(freebie?.place)
+
+    let dupItems = allItems.filter { $0.orderId == "111-9999999-1111111" }
+    XCTAssertEqual(Set(dupItems.map(\.id)), ["111-9999999-1111111-B00DUPASIN", "111-9999999-1111111-B00DUPASIN-2"])
+
+    // Re-import hits SHA-256 guard
+    let replay = try AmazonHistoryEngine.importCSV(data: data, sourceFilename: "Order History.csv", store: store)
+    XCTAssertTrue(replay.alreadyImportedFile)
+    XCTAssertEqual(replay.insertedCount, 0)
   }
 }

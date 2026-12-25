@@ -90,7 +90,7 @@ struct AmazonImportSheet: View {
                   bullet(
                     icon: "exclamationmark.triangle",
                     color: EditorialPalette.terracottaText,
-                    text: "\(preview.skippedCount.formatted()) row\(preview.skippedCount == 1 ? "" : "s") skipped (missing date, title, ID, or amount)"
+                    text: "\(preview.skippedCount.formatted()) row\(preview.skippedCount == 1 ? "" : "s") skipped (cancelled, unshipped, or missing required fields)"
                   )
                 }
               }

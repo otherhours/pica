@@ -139,24 +139,7 @@ private enum AmazonPlaceHelpers {
   static let unspecifiedToken = "__unspecified__"
 
   static func cityLabel(for rawPlace: String?) -> String {
-    guard let rawPlace, !rawPlace.isEmpty else {
-      return "No address recorded"
-    }
-    let cleaned = AmazonHistoryEngine.shortPlaceLabel(rawPlace)
-    let parts = cleaned
-      .split(separator: ",")
-      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-      .filter { !$0.isEmpty }
-    if parts.count >= 2 {
-      let city = parts[parts.count - 2]
-      let state = parts[parts.count - 1].replacingOccurrences(
-        of: #"\s+\d{5}$"#,
-        with: "",
-        options: .regularExpression
-      )
-      return "\(city), \(state)"
-    }
-    return cleaned
+    AmazonHistoryEngine.cityLabel(for: rawPlace)
   }
 }
 

@@ -191,7 +191,35 @@ public struct ParsedAmazonHistory: Equatable, Sendable {
   public var replacedOrderIds: Set<String>
 }
 
+public enum AmazonCSVFormat: String, Equatable, Sendable {
+  case transactionHistory
+  case orderHistory
+}
+
 public enum AmazonHistoryEngine {
+  private static let unavailableSentinels: Set<String> = [
+    "not available",
+    "not applicable",
+    "n/a",
+    "na",
+  ]
+
+  private static let usStateAbbreviations: [String: String] = [
+    "alabama": "AL", "alaska": "AK", "arizona": "AZ", "arkansas": "AR",
+    "california": "CA", "colorado": "CO", "connecticut": "CT", "delaware": "DE",
+    "district of columbia": "DC", "florida": "FL", "georgia": "GA", "hawaii": "HI",
+    "idaho": "ID", "illinois": "IL", "indiana": "IN", "iowa": "IA",
+    "kansas": "KS", "kentucky": "KY", "louisiana": "LA", "maine": "ME",
+    "maryland": "MD", "massachusetts": "MA", "michigan": "MI", "minnesota": "MN",
+    "mississippi": "MS", "missouri": "MO", "montana": "MT", "nebraska": "NE",
+    "nevada": "NV", "new hampshire": "NH", "new jersey": "NJ", "new mexico": "NM",
+    "new york": "NY", "north carolina": "NC", "north dakota": "ND", "ohio": "OH",
+    "oklahoma": "OK", "oregon": "OR", "pennsylvania": "PA", "rhode island": "RI",
+    "south carolina": "SC", "south dakota": "SD", "tennessee": "TN", "texas": "TX",
+    "utah": "UT", "vermont": "VT", "virginia": "VA", "washington": "WA",
+    "west virginia": "WV", "wisconsin": "WI", "wyoming": "WY",
+  ]
+
   private static func normalizeHeader(_ header: String) -> String {
     header
       .lowercased()
@@ -201,13 +229,45 @@ public enum AmazonHistoryEngine {
       .joined(separator: "_")
   }
 
-  /// Detects Amazon transaction-history exports (`Transaction`, `Amount`, `Date`, `Transaction ID`,
-  /// plus at least one Amazon-specific column like `Original Quantity`, `Place`, or `Hidden`).
-  public static func isAmazonHistoryCSV(headers: [String]) -> Bool {
+  private static func isUnavailable(_ raw: String) -> Bool {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty || unavailableSentinels.contains(trimmed.lowercased())
+  }
+
+  private static func parseAmountCents(_ raw: String) -> Int64? {
+    var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    // Amazon Order History exports sometimes wrap negative numbers in single quotes (e.g. `'-120.01'`).
+    if s.count >= 2 && s.hasPrefix("'") && s.hasSuffix("'") {
+      s = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    guard !isUnavailable(s) else { return nil }
+    return MoneyFormatter.parseCents(s)
+  }
+
+  /// Identifies which supported Amazon CSV export format matches the provided headers.
+  public static func detectFormat(headers: [String]) -> AmazonCSVFormat? {
     let norm = Set(headers.map(normalizeHeader))
-    let required: Set<String> = ["transaction", "amount", "date", "transaction_id"]
-    let distinguishing: Set<String> = ["original_quantity", "place", "hidden"]
-    return required.isSubset(of: norm) && !distinguishing.isDisjoint(with: norm)
+
+    let txRequired: Set<String> = ["transaction", "amount", "date", "transaction_id"]
+    let txDistinguishing: Set<String> = ["original_quantity", "place", "hidden"]
+    if txRequired.isSubset(of: norm) && !txDistinguishing.isDisjoint(with: norm) {
+      return .transactionHistory
+    }
+
+    let orderRequired: Set<String> = ["order_id", "order_date", "product_name", "total_amount"]
+    let orderDistinguishing: Set<String> = ["asin", "shipping_address", "order_status", "shipment_status", "unit_price"]
+    if orderRequired.isSubset(of: norm) && !orderDistinguishing.isDisjoint(with: norm) {
+      return .orderHistory
+    }
+
+    return nil
+  }
+
+  /// Detects either legacy Amazon transaction-history exports (`Transaction`, `Amount`, `Date`,
+  /// `Transaction ID`) or Amazon Privacy Central `Order History.csv` exports (`Order ID`,
+  /// `Order Date`, `Product Name`, `Total Amount`, `ASIN`, ...).
+  public static func isAmazonHistoryCSV(headers: [String]) -> Bool {
+    detectFormat(headers: headers) != nil
   }
 
   public static func parseOrderIdAndLine(_ transactionId: String) -> (orderId: String, lineNumber: Int?) {
@@ -264,11 +324,80 @@ public enum AmazonHistoryEngine {
   public static func shortPlaceLabel(_ raw: String) -> String {
     var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     if s.isEmpty { return "Unspecified" }
-    s = s.replacingOccurrences(of: ", United States", with: "", options: [.caseInsensitive])
-    s = s.replacingOccurrences(of: #",\s*USA$"#, with: "", options: [.regularExpression, .caseInsensitive])
+    s = s.replacingOccurrences(of: #",?\s+United States$"#, with: "", options: [.regularExpression, .caseInsensitive])
+    s = s.replacingOccurrences(of: #",?\s+USA$"#, with: "", options: [.regularExpression, .caseInsensitive])
     // Shorten ZIP+4 (`29492-8744` -> `29492`) for cleaner table display
     s = s.replacingOccurrences(of: #"\b(\d{5})-\d{4}\b"#, with: "$1", options: .regularExpression)
     return s.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  public static func cityLabel(for rawPlace: String?) -> String {
+    guard let rawPlace, !isUnavailable(rawPlace) else {
+      return "No address recorded"
+    }
+    let cleaned = shortPlaceLabel(rawPlace)
+    let parts = cleaned
+      .split(separator: ",")
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty }
+    if parts.count >= 2 {
+      let city = parts[parts.count - 2]
+      let state = parts[parts.count - 1].replacingOccurrences(
+        of: #"\s+\d{5}$"#,
+        with: "",
+        options: .regularExpression
+      )
+      return "\(city), \(state)"
+    }
+
+    // Handle comma-free Amazon Order History addresses (e.g.
+    // `Alex Rivera 100 OAKWOOD CT 01000 TRAVELERS REST SC 29690` or
+    // `Sam Jordan 200 MAPLE RD SPRINGFIELD SOUTH CAROLINA 29000`).
+    var normalized = cleaned
+    if let zipRange = normalized.range(of: #"\s+\d{5}$"#, options: .regularExpression) {
+      let beforeZip = String(normalized[..<zipRange.lowerBound])
+      let lowerBeforeZip = beforeZip.lowercased()
+      for (fullName, abbr) in usStateAbbreviations.sorted(by: { $0.key.count > $1.key.count }) {
+        if lowerBeforeZip.hasSuffix(" " + fullName) {
+          let cut = beforeZip.index(beforeZip.endIndex, offsetBy: -fullName.count)
+          normalized = String(beforeZip[..<cut]) + abbr + String(normalized[zipRange])
+          break
+        }
+      }
+    }
+
+    if let regex = try? NSRegularExpression(pattern: #"^(.+?)\s+([A-Za-z]{2})\s+\d{5}$"#),
+       let match = regex.firstMatch(in: normalized, range: NSRange(normalized.startIndex..., in: normalized)),
+       let beforeRange = Range(match.range(at: 1), in: normalized),
+       let stateRange = Range(match.range(at: 2), in: normalized) {
+      let beforeState = String(normalized[beforeRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+      let state = String(normalized[stateRange]).uppercased()
+
+      let cityPatterns = [
+        // Unit markers (APT 448, UNIT A, STE 200) take precedence so cities matching street names work cleanly.
+        #"\b(?:APT|APARTMENT|UNIT|STE|SUITE|FL|FLOOR|BLDG|BUILDING|RM|ROOM)\s+#?[A-Za-z0-9-]+\s+(.+)$"#,
+        // PO Box addresses.
+        #"\bP\.?\s*O\.?\s*BOX\s+[A-Za-z0-9-]+\s+(.+)$"#,
+        // First street suffix after the street number (skipping an optional stray 5-digit duplicate zip).
+        #"\d+\s+.*?\b(?:ST|STREET|RD|ROAD|DR|DRIVE|CT|COURT|AVE|AVENUE|BLVD|BOULEVARD|LN|LANE|PL|PLACE|HWY|HIGHWAY|WAY|PKWY|PARKWAY|CIR|CIRCLE|TRL|TRAIL|LOOP|TER|TERRACE|SQ|SQUARE|CV|COVE|RUN|PASS|PATH|BND|BEND|XING|PT|POINT|ROW|EXT)\b\.?(?:\s+\d{5})?\s+(.+)$"#,
+      ]
+
+      for pattern in cityPatterns {
+        if let cityRegex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+           let cityMatch = cityRegex.firstMatch(in: beforeState, range: NSRange(beforeState.startIndex..., in: beforeState)),
+           let cityRange = Range(cityMatch.range(at: 1), in: beforeState) {
+          let rawCity = String(beforeState[cityRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+          if !rawCity.isEmpty {
+            let formattedCity = (rawCity == rawCity.uppercased() || rawCity == rawCity.lowercased())
+              ? rawCity.capitalized
+              : rawCity
+            return "\(formattedCity), \(state)"
+          }
+        }
+      }
+    }
+
+    return cleaned
   }
 
   public static func parse(
@@ -276,9 +405,22 @@ public enum AmazonHistoryEngine {
     batchId: String
   ) throws -> ParsedAmazonHistory {
     let parsed = try CSVParser.parse(data: data)
-    guard isAmazonHistoryCSV(headers: parsed.headers) else {
-      throw CSVError.invalidColumnMapping("This CSV does not match the Amazon transaction history format.")
+    guard let format = detectFormat(headers: parsed.headers) else {
+      throw CSVError.invalidColumnMapping("This CSV does not match a supported Amazon order or transaction history format.")
     }
+
+    switch format {
+    case .transactionHistory:
+      return try parseTransactionHistory(parsed: parsed, batchId: batchId)
+    case .orderHistory:
+      return try parseOrderHistory(parsed: parsed, batchId: batchId)
+    }
+  }
+
+  private static func parseTransactionHistory(
+    parsed: ParsedCSV,
+    batchId: String
+  ) throws -> ParsedAmazonHistory {
 
     let idxMap: [String: Int] = Dictionary(
       parsed.headers.enumerated().map { (normalizeHeader($0.element), $0.offset) },
@@ -397,6 +539,168 @@ public enum AmazonHistoryEngine {
       itemizedRowCount: itemizedRowCount,
       summaryOnlyCount: summaryOnlyCount,
       collapsedSummaryCount: collapsedSummaryCount,
+      zeroAmountCount: zeroCount,
+      skippedCount: skipped,
+      replacedOrderIds: replacedOrderIds
+    )
+  }
+
+  private static func parseOrderHistory(
+    parsed: ParsedCSV,
+    batchId: String
+  ) throws -> ParsedAmazonHistory {
+    let idxMap: [String: Int] = Dictionary(
+      parsed.headers.enumerated().map { (normalizeHeader($0.element), $0.offset) },
+      uniquingKeysWith: { first, _ in first }
+    )
+
+    guard let orderIdIdx = idxMap["order_id"],
+          let dateIdx = idxMap["order_date"],
+          let titleIdx = idxMap["product_name"],
+          let amountIdx = idxMap["total_amount"] else {
+      throw CSVError.invalidColumnMapping("Missing required Amazon Order History columns (Order ID, Order Date, Product Name, Total Amount).")
+    }
+
+    let asinIdx = idxMap["asin"]
+    let qtyIdx = idxMap["original_quantity"]
+    let placeIdx = idxMap["shipping_address"]
+    let orderStatusIdx = idxMap["order_status"]
+    let shipmentStatusIdx = idxMap["shipment_status"]
+    let shipDateIdx = idxMap["ship_date"]
+
+    struct DraftLine {
+      let orderId: String
+      let baseKey: String
+      let purchasedDate: String
+      let rawDate: String
+      let amountCents: Int64
+      let title: String
+      let quantity: Int?
+      let place: String?
+      let shipDateSort: String
+    }
+
+    var drafts: [DraftLine] = []
+    var skipped = 0
+
+    for row in parsed.rows {
+      func cell(_ idx: Int?) -> String {
+        guard let idx, idx >= 0, idx < row.count else { return "" }
+        return row[idx].trimmingCharacters(in: .whitespacesAndNewlines)
+      }
+
+      let orderId = cell(orderIdIdx)
+      let rawDate = cell(dateIdx)
+      let title = cell(titleIdx)
+      let rawAmount = cell(amountIdx)
+      let orderStatus = cell(orderStatusIdx).lowercased()
+      let shipmentStatus = cell(shipmentStatusIdx).lowercased()
+
+      // Skip cancelled orders (some historical cancelled rows still carry a non-zero Total Amount).
+      if orderStatus == "cancelled" || orderStatus == "canceled" {
+        skipped += 1
+        continue
+      }
+
+      guard !isUnavailable(orderId),
+            !isUnavailable(title),
+            let purchasedDate = parseDate(rawDate),
+            let amountCents = parseAmountCents(rawAmount) else {
+        skipped += 1
+        continue
+      }
+
+      let rawQty = cell(qtyIdx)
+      let qty: Int? = isUnavailable(rawQty) ? nil : Int(rawQty)
+
+      // Skip unshipped zero-quantity, zero-total item lines inside closed orders.
+      if qty == 0 && amountCents == 0 && (shipmentStatus.isEmpty || isUnavailable(shipmentStatus)) {
+        skipped += 1
+        continue
+      }
+
+      let rawPlace = cell(placeIdx)
+      let place: String? = isUnavailable(rawPlace) ? nil : rawPlace
+      let rawAsin = cell(asinIdx)
+      let baseKey: String
+      if !isUnavailable(rawAsin) {
+        baseKey = rawAsin.uppercased()
+      } else {
+        let slug = title
+          .uppercased()
+          .components(separatedBy: CharacterSet.alphanumerics.inverted)
+          .filter { !$0.isEmpty }
+          .joined()
+        baseKey = String(slug.prefix(16)).isEmpty ? "ITEM" : String(slug.prefix(16))
+      }
+
+      drafts.append(DraftLine(
+        orderId: orderId,
+        baseKey: baseKey,
+        purchasedDate: purchasedDate,
+        rawDate: rawDate,
+        amountCents: amountCents,
+        title: title,
+        quantity: qty,
+        place: place,
+        shipDateSort: cell(shipDateIdx)
+      ))
+    }
+
+    // Group by order ID so line numbers and duplicate-(Order ID, ASIN) suffixes are deterministic.
+    let byOrder = Dictionary(grouping: drafts) { $0.orderId }
+    var kept: [AmazonItem] = []
+    var replacedOrderIds = Set<String>()
+
+    for (orderId, lines) in byOrder {
+      replacedOrderIds.insert(orderId)
+      let ordered = lines.sorted {
+        if $0.baseKey != $1.baseKey { return $0.baseKey < $1.baseKey }
+        if $0.shipDateSort != $1.shipDateSort { return $0.shipDateSort < $1.shipDateSort }
+        if $0.amountCents != $1.amountCents { return $0.amountCents < $1.amountCents }
+        return $0.title < $1.title
+      }
+
+      var keyOccurrences: [String: Int] = [:]
+      for (index, line) in ordered.enumerated() {
+        let occurrence = (keyOccurrences[line.baseKey] ?? 0) + 1
+        keyOccurrences[line.baseKey] = occurrence
+        let itemId = occurrence == 1
+          ? "\(orderId)-\(line.baseKey)"
+          : "\(orderId)-\(line.baseKey)-\(occurrence)"
+
+        kept.append(AmazonItem(
+          id: itemId,
+          orderId: orderId,
+          lineNumber: index + 1,
+          purchasedDate: line.purchasedDate,
+          rawDate: line.rawDate,
+          amountCents: line.amountCents,
+          title: line.title,
+          quantity: line.quantity,
+          place: line.place,
+          isSummary: false,
+          isHidden: false,
+          importBatchId: batchId
+        ))
+      }
+    }
+
+    kept.sort {
+      if $0.purchasedDate != $1.purchasedDate { return $0.purchasedDate > $1.purchasedDate }
+      if $0.orderId != $1.orderId { return $0.orderId > $1.orderId }
+      return ($0.lineNumber ?? 0) < ($1.lineNumber ?? 0)
+    }
+
+    let zeroCount = kept.filter { $0.amountCents == 0 }.count
+
+    return ParsedAmazonHistory(
+      items: kept,
+      totalRows: parsed.rows.count,
+      uniqueOrderCount: byOrder.count,
+      itemizedRowCount: kept.count,
+      summaryOnlyCount: 0,
+      collapsedSummaryCount: 0,
       zeroAmountCount: zeroCount,
       skippedCount: skipped,
       replacedOrderIds: replacedOrderIds
