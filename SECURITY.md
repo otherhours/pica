@@ -21,3 +21,11 @@ Include as much detail as possible (steps to reproduce, macOS version, Pica vers
 ## Privacy & Local Processing
 
 Pica processes all CSV files, rules, and SQLite storage strictly locally on your Mac. The app is built with zero third-party dependencies, enables App Sandbox, and intentionally omits `com.apple.security.network.client` so macOS enforces offline-only execution.
+
+### Encryption at Rest
+
+- **Field-level authenticated encryption:** All sensitive ledger columns (transactions, amounts, dates, raw bank descriptions, merchant names, notes, account names/institutions, bank profiles, rules, Amazon order IDs/titles/amounts/dates, import filenames, and balance snapshots) are encrypted with `AES-256-GCM` via Apple `CryptoKit` before writing to SQLite.
+- **Blind indexes:** SQL uniqueness and lookup columns (`transactions.dedupe_hash`, `amazon_items.id`, `amazon_items.order_id_hash`, `account_snapshots.snapshot_key`) use domain-separated keyed `HMAC-SHA256` tokens so deduplication and upserts work without storing plaintext values or unsalted hashes on disk.
+- **Local-only key management:** A random 256-bit master key is stored in the macOS Keychain with `kSecAttrSynchronizable = false` and `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` so the key never leaves your Mac. Subkeys for encryption and blind indexing are derived via `HKDF-SHA256`.
+- **File hygiene & legacy migration:** Pica sets POSIX permissions `0700` on its data directory and `0600` on the SQLite database/WAL/SHM files, enables `PRAGMA secure_delete = ON`, and automatically migrates existing plaintext databases on open followed by `VACUUM` and WAL truncation. Internal foreign keys remain random UUIDs.
+- **Defense in depth:** FileVault full-disk encryption is still recommended on your Mac to protect the filesystem and any user-initiated CSV/JSON exports.

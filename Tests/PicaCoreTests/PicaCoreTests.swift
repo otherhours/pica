@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import SQLite3
 import XCTest
@@ -726,7 +727,8 @@ final class PicaCoreTests: XCTestCase {
     XCTAssertEqual(sqlite3_exec(handle, legacySQL, nil, nil, nil), SQLITE_OK)
     sqlite3_close(handle)
 
-    let store = try SQLiteStore(url: dbURL)
+    let key = LedgerCipher.randomMasterKey()
+    let store = try SQLiteStore(url: dbURL, encryptionKey: key)
     XCTAssertEqual(try store.fetchTransactions().count, 1)
     XCTAssertEqual(try store.fetchRules().first?.setMerchant, "Trader Joe's")
 
@@ -753,6 +755,16 @@ final class PicaCoreTests: XCTestCase {
     )
     XCTAssertEqual(imported.insertedCount, 1)
     XCTAssertEqual(try store.fetchTransactions().count, 2)
+
+    // Verify legacy plaintext values were scrubbed from disk after migration + VACUUM.
+    let rawBytes = try Data(contentsOf: dbURL)
+    for secret in ["Legacy Checking", "TRADER JOE", "Trader Joe's", "COFFEE SHOP", "old.csv", "-4250", "2026-01-02"] {
+      XCTAssertNil(
+        rawBytes.range(of: Data(secret.utf8)),
+        "Plaintext '\(secret)' should not appear in migrated SQLite file"
+      )
+    }
+
     try store.wipeAllData()
     XCTAssertTrue(try store.fetchTransactions().isEmpty)
   }
@@ -960,5 +972,252 @@ final class PicaCoreTests: XCTestCase {
     XCTAssertEqual(oct.fixedCents, 14_000)
     XCTAssertEqual(oct.discretionaryCents, 12_500)
     XCTAssertEqual(oct.focusCents, 12_500)
+  }
+
+  func testLedgerCipherNonceUniquenessAndBlindIndexSeparation() throws {
+    let cipher = LedgerCipher(masterKey: LedgerCipher.randomMasterKey())
+    let first = try cipher.encrypt("Sensitive merchant text")
+    let second = try cipher.encrypt("Sensitive merchant text")
+    XCTAssertTrue(first.hasPrefix(LedgerCipher.ciphertextPrefix))
+    XCTAssertNotEqual(first, second, "AES-GCM must use a fresh random nonce per encryption")
+    XCTAssertEqual(try cipher.decrypt(first), "Sensitive merchant text")
+    XCTAssertEqual(try cipher.decrypt(second), "Sensitive merchant text")
+
+    let empty = try cipher.encrypt("")
+    XCTAssertTrue(empty.hasPrefix(LedgerCipher.ciphertextPrefix))
+    XCTAssertEqual(try cipher.decrypt(empty), "")
+
+    let indexA = cipher.blindIndex(domain: "domain_a", value: "same-value")
+    let indexA2 = cipher.blindIndex(domain: "domain_a", value: "same-value")
+    let indexB = cipher.blindIndex(domain: "domain_b", value: "same-value")
+    XCTAssertEqual(indexA, indexA2)
+    XCTAssertNotEqual(indexA, indexB)
+
+    // Tampered ciphertext must fail closed.
+    var tampered = first
+    tampered.removeLast()
+    tampered.append(first.last == "A" ? "B" : "A")
+    XCTAssertThrowsError(try cipher.decrypt(tampered))
+    XCTAssertThrowsError(try cipher.decrypt("not-encrypted"))
+  }
+
+  func testAtRestEncryptionProtectsFileEnforcesPermissionsAndRejectsWrongKey() throws {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("pica-encrypted-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let dbURL = tempDir.appendingPathComponent("ledger.sqlite")
+
+    let key = LedgerCipher.randomMasterKey()
+    let wrongKey = LedgerCipher.randomMasterKey()
+
+    // Empty database opened with the wrong key must still fail immediately via encryption_check canary.
+    do {
+      _ = try SQLiteStore(url: dbURL, encryptionKey: key)
+      XCTAssertThrowsError(try SQLiteStore(url: dbURL, encryptionKey: wrongKey))
+    }
+
+    do {
+      let store = try SQLiteStore(url: dbURL, encryptionKey: key)
+
+      let profile = BankProfile(
+        name: "Secret Bank Profile",
+        headerFingerprint: "fp-secret-bank",
+        dateColumn: "Posting Date",
+        dateFormat: "MM/dd/yyyy",
+        descriptionColumn: "Merchant Raw",
+        amountColumn: "Net Amount"
+      )
+      try store.upsertBankProfile(profile)
+
+      let checking = Account(
+        name: "Primary Checking Account",
+        kind: .checking,
+        institution: "First Example Bank",
+        signConvention: .positiveIsInflow,
+        profileId: profile.id
+      )
+      let card = Account(
+        name: "Travel Rewards Card",
+        kind: .credit,
+        institution: "Ridge Card Co",
+        signConvention: .positiveIsOutflow
+      )
+      try store.upsertAccount(checking)
+      try store.upsertAccount(card)
+
+      let batch = ImportBatch(
+        accountId: checking.id,
+        sourceFilename: "checking-march-2026.csv",
+        fileSha256: "abc123sha",
+        rowCount: 2,
+        duplicateCount: 0,
+        skippedCount: 0
+      )
+      let outTx = Transaction(
+        accountId: checking.id,
+        importBatchId: batch.id,
+        postedDate: "2026-03-14",
+        amountCents: -987_654,
+        rawDescription: "ACME PHARMACY #4412 CONFIDENTIAL",
+        cleanMerchant: "Acme Pharmacy",
+        kind: .expense,
+        dedupeKey: "secret-dedupe-key-1",
+        notes: "Private health reimbursement note",
+        isReviewed: true,
+        spendClassOverride: .discretionary
+      )
+      let inTx = Transaction(
+        accountId: card.id,
+        importBatchId: batch.id,
+        postedDate: "2026-03-15",
+        amountCents: 987_654,
+        rawDescription: "PAYMENT RECEIVED THANK YOU",
+        cleanMerchant: "Card Payment",
+        kind: .income,
+        dedupeKey: "secret-dedupe-key-2",
+        notes: nil,
+        isReviewed: false
+      )
+      XCTAssertEqual(try store.commitImportBatch(batch, transactions: [outTx, inTx]), 2)
+      // Duplicate insert must still be rejected via blind-indexed UNIQUE constraint.
+      XCTAssertEqual(try store.commitImportBatch(ImportBatch(
+        accountId: checking.id,
+        sourceFilename: "dup.csv",
+        fileSha256: "dup-sha",
+        rowCount: 1,
+        duplicateCount: 0,
+        skippedCount: 0
+      ), transactions: [outTx]), 0)
+
+      try store.linkTransferPair(outflowId: outTx.id, inflowId: inTx.id)
+      try store.unlinkTransferPair(txId: outTx.id)
+
+      let rule = Rule(
+        priority: 10,
+        pattern: "SECRET_EMPLOYER_PAYROLL",
+        setMerchant: "My Employer Inc",
+        setKind: .income,
+        setSpendClass: .fixed
+      )
+      try store.upsertRule(rule)
+
+      let amzBatch = AmazonImportBatch(
+        sourceFilename: "amazon-privacy-export.csv",
+        fileSha256: "amz-sha-1",
+        totalRows: 1,
+        insertedCount: 1,
+        duplicateCount: 0,
+        collapsedSummaryCount: 0,
+        zeroAmountCount: 0,
+        skippedCount: 0
+      )
+      let amzItem = AmazonItem(
+        id: "114-9998887-7776665-1",
+        orderId: "114-9998887-7776665",
+        lineNumber: 1,
+        purchasedDate: "2026-03-20",
+        rawDate: "2026-03-20T12:00:00Z",
+        amountCents: 12_345,
+        title: "Stainless Steel Pour Over Kettle — Matte Black",
+        quantity: 2,
+        place: "Amazon.com",
+        isSummary: false,
+        isHidden: false,
+        importBatchId: amzBatch.id
+      )
+      let amzResult = try store.commitAmazonImport(
+        batch: amzBatch,
+        items: [amzItem],
+        itemizedOrderIds: [amzItem.orderId]
+      )
+      XCTAssertEqual(amzResult.batch.insertedCount, 1)
+
+      let snapshot = AccountSnapshot(
+        accountId: checking.id,
+        asOfDate: "2026-03-31",
+        balanceCents: 4_567_890,
+        cashCents: 1_234_567,
+        investmentCents: 3_333_323,
+        sourceFilename: "statement-2026-03.pdf",
+        sourceKind: .pdfStatement
+      )
+      try store.upsertAccountSnapshot(snapshot)
+      // Upsert on same composite key must update in place using blind index.
+      var updatedSnapshot = snapshot
+      updatedSnapshot.id = UUID().uuidString
+      updatedSnapshot.balanceCents = 4_600_000
+      try store.upsertAccountSnapshot(updatedSnapshot)
+
+      // Restrictive POSIX file permissions on SQLite database file.
+      let attrs = try FileManager.default.attributesOfItem(atPath: dbURL.path)
+      let mode = (attrs[.posixPermissions] as? NSNumber)?.intValue
+      XCTAssertEqual(mode, 0o600)
+    }
+
+    // Check raw DB + WAL bytes contain zero sensitive plaintext strings or numeric amounts.
+    var rawCombined = Data()
+    for suffix in ["", "-wal"] {
+      let url = URL(fileURLWithPath: dbURL.path + suffix)
+      if let data = try? Data(contentsOf: url) {
+        rawCombined.append(data)
+      }
+    }
+    let forbiddenPlaintexts = [
+      "Secret Bank Profile",
+      "fp-secret-bank",
+      "Primary Checking Account",
+      "First Example Bank",
+      "checking-march-2026.csv",
+      "ACME PHARMACY #4412 CONFIDENTIAL",
+      "Acme Pharmacy",
+      "Private health reimbursement note",
+      "secret-dedupe-key-1",
+      "987654",
+      "2026-03-14",
+      "SECRET_EMPLOYER_PAYROLL",
+      "My Employer Inc",
+      "amazon-privacy-export.csv",
+      "114-9998887-7776665",
+      "Stainless Steel Pour Over Kettle",
+      "12345",
+      "2026-03-20",
+      "4600000",
+      "1234567",
+      "statement-2026-03.pdf",
+      "2026-03-31",
+    ]
+    for secret in forbiddenPlaintexts {
+      XCTAssertNil(
+        rawCombined.range(of: Data(secret.utf8)),
+        "Plaintext '\(secret)' leaked to disk"
+      )
+    }
+
+    // Re-opening with the correct key restores every field losslessly (including exact Int64 cents).
+    let reopened = try SQLiteStore(url: dbURL, encryptionKey: key)
+    XCTAssertEqual(try reopened.fetchBankProfiles().first?.name, "Secret Bank Profile")
+    XCTAssertEqual(try reopened.fetchAccounts().count, 2)
+    let fetchedTxs = try reopened.fetchTransactions()
+    XCTAssertEqual(fetchedTxs.count, 2)
+    let fetchedOut = try XCTUnwrap(fetchedTxs.first { $0.rawDescription == "ACME PHARMACY #4412 CONFIDENTIAL" })
+    XCTAssertEqual(fetchedOut.amountCents, -987_654)
+    XCTAssertEqual(fetchedOut.notes, "Private health reimbursement note")
+    XCTAssertEqual(fetchedOut.kind, .expense)
+    XCTAssertEqual(fetchedOut.spendClassOverride, .discretionary)
+    XCTAssertEqual(try reopened.existingDedupeKeys(), ["secret-dedupe-key-1", "secret-dedupe-key-2"])
+    XCTAssertEqual(try reopened.fetchRules().first?.pattern, "SECRET_EMPLOYER_PAYROLL")
+    let fetchedAmz = try XCTUnwrap(try reopened.fetchAmazonItems().first)
+    XCTAssertEqual(fetchedAmz.id, "114-9998887-7776665-1")
+    XCTAssertEqual(fetchedAmz.orderId, "114-9998887-7776665")
+    XCTAssertEqual(fetchedAmz.title, "Stainless Steel Pour Over Kettle — Matte Black")
+    XCTAssertEqual(fetchedAmz.amountCents, 12_345)
+    XCTAssertEqual(fetchedAmz.quantity, 2)
+    let fetchedSnapshots = try reopened.fetchAccountSnapshots()
+    XCTAssertEqual(fetchedSnapshots.count, 1)
+    XCTAssertEqual(fetchedSnapshots.first?.balanceCents, 4_600_000)
+
+    // Re-opening with a wrong key fails closed.
+    XCTAssertThrowsError(try SQLiteStore(url: dbURL, encryptionKey: wrongKey))
   }
 }
