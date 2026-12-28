@@ -22,6 +22,12 @@ Include as much detail as possible (steps to reproduce, macOS version, Pica vers
 
 Pica processes all CSV files, rules, and SQLite storage strictly locally on your Mac. The app is built with zero third-party dependencies, enables App Sandbox, and intentionally omits `com.apple.security.network.client` so macOS enforces offline-only execution.
 
+### Updates & Zero Phone-Home Policy
+
+- **Zero outbound network requests:** Pica makes no network calls of any kind — no telemetry, analytics, crash reports, or in-app GitHub update checks.
+- **External updates only:** Updates stay outside the app via the [`otherhours/tap`](https://github.com/otherhours/homebrew-tap) Homebrew Cask or [GitHub Releases](https://github.com/otherhours/pica/releases), keeping App Sandbox strictly offline without `com.apple.security.network.client`.
+- **Signed & checksummed releases:** Release assets are ad-hoc signed and published with SHA-256 checksums (`pica-<version>.dmg.sha256`).
+
 ### Encryption at Rest
 
 - **Field-level authenticated encryption:** All sensitive ledger columns (transactions, amounts, dates, raw bank descriptions, merchant names, notes, account names/institutions, bank profiles, rules, Amazon order IDs/titles/amounts/dates, import filenames, and balance snapshots) are encrypted with `AES-256-GCM` via Apple `CryptoKit` before writing to SQLite.
