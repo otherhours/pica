@@ -12,7 +12,27 @@ Named after *Pica pica* (the Eurasian magpie — collector of shiny things) and 
 
 ## Download & Install
 
-Requires **macOS 26+** on Apple Silicon. Prebuilt DMGs (with SHA-256 checksums) are published on [GitHub Releases](https://github.com/otherhours/pica/releases/latest).
+Requires **macOS 26+** on Apple Silicon.
+
+### Homebrew (recommended for updates)
+
+```bash
+brew tap otherhours/tap
+brew install --cask otherhours/tap/pica
+```
+
+Check for and install updates as part of your regular `brew update` routine (no in-app updater or background daemon):
+
+```bash
+brew update && brew outdated --cask pica
+brew upgrade --cask pica
+```
+
+Releases are **ad-hoc signed**; see the first-launch steps below if Gatekeeper blocks opening.
+
+### Manual DMG download
+
+Prebuilt DMGs (with SHA-256 checksums) are published on [GitHub Releases](https://github.com/otherhours/pica/releases/latest).
 
 Verify the checksum after downloading `pica-<version>.dmg` and `pica-<version>.dmg.sha256`:
 
@@ -53,6 +73,7 @@ Privacy is enforced structurally rather than by policy:
 
 - **Zero dependencies:** [`Package.swift`](Package.swift) declares no external packages.
 - **Kernel-enforced offline:** [`Resources/Pica.entitlements`](Resources/Pica.entitlements) enables App Sandbox (`com.apple.security.app-sandbox`) and intentionally omits `com.apple.security.network.client`.
+- **No update pings / zero phone-home:** Pica never contacts GitHub or any remote server to check for updates; updates are handled externally through Homebrew (`otherhours/tap`) or GitHub Releases.
 - **Single local SQLite database:** stored in `~/Library/Application Support/Pica/ledger.sqlite` using the system `sqlite3` library.
 - **Exact integer cents:** money is stored as `Int64` cents (never floating-point), and posting/purchase dates are timezone-independent `YYYY-MM-DD` calendar dates.
 - **No sensitive logging:** transaction text and amounts are never printed to logs.
